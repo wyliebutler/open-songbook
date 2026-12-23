@@ -1,0 +1,33 @@
+services:
+  open-songbook:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: open-songbook:latest
+    container_name: open-songbook
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 384m
+    memswap_limit: 384m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - NODE_ENV=production
+      - HOST=0.0.0.0
+      - PORT=3000
+      - DATA_DIR=/app/data
+      # Optional: override band/songbook title or set an offline stage password via env
+      # - BAND_NAME=Midnight Ramblers
+      # - EMERGENCY_STAGE_PASSWORD=change-me
+    volumes:
+      - ./data:/app/data

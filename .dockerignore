@@ -1,0 +1,10 @@
+data/
+backups/
+tests/
+node_modules/
+.git/
+.env*
+*.sqlite*
+*.md
+*.log
+*.tgz

@@ -1,0 +1,20 @@
+# Live SQLite databases & backups (NEVER commit)
+data/
+backups/
+*.sqlite
+*.sqlite-*
+*.sqlite.gz
+*.db
+*.db-*
+
+# Secrets & environment overrides
+.env
+.env.*
+!.env.example
+
+# Node / OS / Editor artifacts
+node_modules/
+*.log
+*.tgz
+.DS_Store
+Thumbs.db

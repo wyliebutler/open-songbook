@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Songbook — Band Member Quick Guide</title>
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --card-alt: #1a2335;
+      --border: #283548;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+      --accent-bright: #fbbf24;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --green: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.55;
+    }
+    .wrap {
+      max-width: 880px;
+      margin: 0 auto;
+      padding: 24px 18px 64px;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 38px;
+      padding: 0 15px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card-alt);
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #0b1120;
+    }
+    .hero {
+      padding: 22px 22px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, #162033 0%, #0f172a 100%);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      margin-bottom: 22px;
+    }
+    .hero-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .hero h1 {
+      margin: 0;
+      font-size: 24px;
+      letter-spacing: -0.01em;
+    }
+    .hero p {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .section-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      margin-bottom: 18px;
+    }
+    .section-card h2 {
+      margin: 0 0 12px;
+      font-size: 18px;
+      color: var(--accent-bright);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .method-box {
+      background: var(--card-alt);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+      margin-top: 12px;
+    }
+    .method-box.recommended {
+      border-color: var(--accent);
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      background: var(--accent-soft);
+      color: var(--accent-bright);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    .method-title {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      font-weight: 800;
+    }
+    .steps {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .steps li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 14.5px;
+    }
+    .num {
+      flex-shrink: 0;
+      width: 23px;
+      height: 23px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #0b1120;
+      font-size: 12.5px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 2px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      gap: 12px;
+    }
+    .tip {
+      margin-top: 12px;
+      padding: 10px 13px;
+      border-radius: 10px;
+      background: rgba(52, 211, 153, 0.1);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      font-size: 13.5px;
+      color: #d1fae5;
+    }
+    code, .keycap {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 6px;
+      background: #0b1120;
+      border: 1px solid var(--border);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--accent-bright);
+    }
+    a { color: var(--accent-bright); }
+    ul.clean {
+      margin: 6px 0 0;
+      padding-left: 18px;
+      font-size: 14.5px;
+    }
+    ul.clean li + li { margin-top: 6px; }
+
+    @media print {
+      body { background: #fff; color: #111; }
+      .top-actions { display: none; }
+      .hero, .section-card, .method-box {
+        background: #fff !important;
+        color: #111 !important;
+        border: 1px solid #cbd5e1 !important;
+        break-inside: avoid;
+      }
+      .hero p, .muted { color: #334155 !important; }
+      .section-card h2, a, code, .keycap { color: #b45309 !important; }
+      .tip { background: #f8fafc !important; color: #0f172a !important; border-color: #94a3b8 !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top-actions">
+      <a href="/" class="btn primary" id="guide-back-link">← Back to Songbook</a>
+      <button type="button" class="btn" onclick="window.print()">🖨 Print / Save as PDF</button>
+    </div>
+
+    <div class="hero">
+      <div class="hero-brand">
+        <img src="/icons/icon.svg" alt="" width="38" height="38" />
+        <h1 id="guide-hero-title">Songbook — Band Quick Guide</h1>
+      </div>
+      <p>
+        Web address for phones, tablets &amp; computers:
+        <strong><a href="/" id="guide-url-link">your songbook address</a></strong>
+      </p>
+    </div>
+
+    <!-- SECTION 1: SIGN IN & INSTALL FOR OFFLINE GIGS -->
+    <section class="section-card">
+      <h2>1. Sign In Once &amp; Put It on Your Home Screen (Works Offline!)</h2>
+      <div class="grid-2">
+        <div class="method-box">
+          <div class="method-title">Signing In</div>
+          <ul class="clean">
+            <li>Open <strong id="guide-host-inline">your songbook link</strong> and tap your name card (or type your <strong>first name</strong>).</li>
+            <li>Enter the band password (you can change your own password anytime by tapping your name in the top-right corner).</li>
+            <li><strong>Stays signed in for 1 full year</strong> — you won’t have to type it at gigs!</li>
+          </ul>
+        </div>
+        <div class="method-box">
+          <div class="method-title">Install as an Offline App</div>
+          <ul class="clean">
+            <li><strong>Android Tablet / Phone (Chrome):</strong> Tap <span class="keycap">+ Install App</span> at the top (or Chrome’s <span class="keycap">⋮</span> menu → <strong>Add to Home screen / Install app</strong>).</li>
+            <li><strong>iPad / iPhone (Safari):</strong> Tap the <strong>Share</strong> button (square with up arrow) → <strong>Add to Home Screen</strong>.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="tip">
+        <strong>Going to a venue with weak or no Wi-Fi?</strong> Before leaving home, open the app on Wi-Fi and tap <span class="keycap">● ↻ Sync</span> at the top. Every song, chord diagram, and setlist is stored right inside your tablet/phone so it works 100% offline in Airplane Mode!
+      </div>
+    </section>
+
+    <!-- SECTION 2: ULTIMATE GUITAR, CHORDIE.COM & PDF IMPORTING -->
+    <section class="section-card">
+      <h2>2. How to Bring Songs Over from Ultimate Guitar, Chordie.com or PDFs</h2>
+      <p style="margin:0 0 8px;color:var(--muted);font-size:14.5px">
+        Tap <span class="keycap">Import Songs</span> in the top bar of <span class="js-songbook-name">your Songbook</span> and pick whichever option fits what you’re doing:
+      </p>
+
+      <!-- WAY 1 -->
+      <div class="method-box recommended">
+        <div class="method-title">
+          Option 1: Unified Search (Ultimate Guitar + Chordie.com Together!)
+          <span class="badge">Easiest — Phone, Tablet or PC</span>
+        </div>
+        <ol class="steps">
+          <li><span class="num">1</span><div>Tap <span class="keycap">Import Songs</span> at the top of <span class="js-songbook-name">your Songbook</span>.</div></li>
+          <li><span class="num">2</span><div>Type a song title or full artist name (for example, <em>Don Williams</em> or <em>Peaceful Easy Feeling</em>) and tap <span class="keycap">Search</span>.</div></li>
+          <li><span class="num">3</span><div>Both <strong>Ultimate Guitar</strong> and <strong>Chordie.com</strong> are searched at once (you can filter by <span class="keycap">All</span>, <span class="keycap">Ultimate Guitar</span>, or <span class="keycap">Chordie.com</span>) — just tap <span class="keycap">+ Add to My Songs</span>!</div></li>
+        </ol>
+      </div>
+
+      <!-- WAY 2: PDF -->
+      <div class="method-box">
+        <div class="method-title">
+          Option 2: Upload PDF Chord Sheets (Batch Converts &amp; Auto-Discards PDFs!)
+          <span class="badge">Great for Existing PDF Song Collections</span>
+        </div>
+        <ol class="steps">
+          <li><span class="num">1</span><div>Tap <span class="keycap">UG / PDF Import</span> → <span class="keycap">📄 2. Upload PDFs</span>.</div></li>
+          <li><span class="num">2</span><div>Select (or drag &amp; drop) <strong>one or dozens of PDF chord sheets at once</strong> — including Ultimate Guitar <strong>Download PDF / Personal Tab PDFs</strong>, Word/Google Docs PDFs, or scanned sheets.</div></li>
+          <li><span class="num">3</span><div>The app automatically extracts the <strong>Title, Artist, Key, Capo</strong>, and aligned <strong>Chords &amp; Lyrics</strong> so they transpose and auto-scroll like every other song — and immediately discards the PDF files so zero PDF bloat stays in the app!</div></li>
+        </ol>
+      </div>
+
+      <!-- WAY 3 -->
+      <div class="method-box">
+        <div class="method-title">
+          Option 3: Copy a Link from Ultimate Guitar or Chordie.com
+          <span class="badge">Single Songs or UG Playlists</span>
+        </div>
+        <ol class="steps">
+          <li><span class="num">1</span><div>In <strong>Ultimate Guitar</strong> (any song, <strong>Personal Tab</strong> via <em>Share → Copy Link</em>, or shared playlist) or <strong>Chordie.com</strong>, tap <strong>Share → Copy Link</strong>.</div></li>
+          <li><span class="num">2</span><div>Switch to <span class="js-songbook-name">your Songbook</span> and tap <span class="keycap">Import Songs</span> → <span class="keycap">3. Paste Link</span>.</div></li>
+          <li><span class="num">3</span><div>Tap <span class="keycap">📋 Paste Clipboard</span> and tap <span class="keycap">Import into My Songs</span>!</div></li>
+        </ol>
+      </div>
+
+      <!-- WAY 4 -->
+      <div class="method-box">
+        <div class="method-title">
+          Option 4: Move Your Entire Saved “My Tabs” List at Once
+          <span class="badge">Best on a Laptop / Desktop</span>
+        </div>
+        <ol class="steps">
+          <li><span class="num">1</span><div>On a computer, tap <span class="keycap">UG / PDF Import</span> → <span class="keycap">4. Move All "My Tabs"</span> and click the gold button to open your <strong>Ultimate Guitar “My Tabs”</strong> page (log into Ultimate Guitar if needed).</div></li>
+          <li><span class="num">2</span><div>Right-click any blank area of that page, click <strong>Save as...</strong> (or press <span class="keycap">Ctrl + S</span> on Windows / <span class="keycap">Cmd + S</span> on Mac), and click <strong>Save</strong>.</div></li>
+          <li><span class="num">3</span><div>Back in <span class="js-songbook-name">your Songbook</span>, click the dashed box and pick that saved <code>My tabs...html</code> file from your <strong>Downloads</strong> folder. The app automatically downloads every chord sheet into your personal collection with a live progress bar!</div></li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- SECTION 3: STAGE FEATURES, KEYS & SETLISTS -->
+    <section class="section-card">
+      <h2>3. Using Your Songbook at Rehearsal &amp; on Stage</h2>
+      <div class="grid-2">
+        <div class="method-box">
+          <div class="method-title">Your Personal Key, Capo &amp; Notes</div>
+          <ul class="clean">
+            <li>Inside any song, tap <span class="keycap">Key − / +</span> or <span class="keycap">Capo − / +</span>.</li>
+            <li><strong>It remembers automatically just for you!</strong> If one guitarist plays with Capo 2 and another plays open chords, each person’s device remembers their own setup.</li>
+            <li>Tap any chord name in the lyrics to pop up its fretboard diagram (and tap ◀ / ▶ for alternate fingerings).</li>
+          </ul>
+        </div>
+        <div class="method-box">
+          <div class="method-title">Setlists, Printing &amp; Bluetooth Foot Pedals</div>
+          <ul class="clean">
+            <li><strong>Anyone can build or edit a Setlist:</strong> Tap <span class="keycap">+ New</span> beside <strong>SETLISTS</strong> in the left menu to pick songs from the entire band catalog and put them in gig order.</li>
+            <li><strong>Print for Stage or Jam:</strong> Open any setlist and tap <span class="keycap">🖨 Print Setlist</span> to print either a big-font <strong>1-Page Stage Floor Sheet</strong> (with your personal Keys &amp; Capos!) or a <strong>Full Chords &amp; Lyrics Packet</strong>.</li>
+            <li><strong>On Stage:</strong> Open a setlist, tap <span class="keycap">▶ Launch Setlist</span>, and tap <span class="keycap">⛶ Full Screen</span> for clean edge-to-edge lyrics.</li>
+            <li><strong>Bluetooth Foot Pedals (Any Mode!):</strong> Pair your pedal (AirTurn, Donner, PageFlip, Lekato) — no mode changes needed! <strong>Right pedal</strong> turns down one screen (and steps to the <em>Next Song</em> at the end of a chart); <strong>Left pedal</strong> scrolls back up (or <em>Previous Song</em> at the top); <strong>Space/Enter</strong> starts or pauses Auto-Scroll!</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: WRITING ORIGINALS -->
+    <section class="section-card">
+      <h2>4. Writing Band Originals</h2>
+      <ul class="clean">
+        <li>Tap <span class="keycap">+ Song</span> in the top bar to open the <strong>Original Song Studio</strong>.</li>
+        <li>Click <span class="keycap">📋 Paste Lyrics</span> to paste or type your lyrics — the app automatically creates spacious chord lanes above every line.</li>
+        <li>Pick your song’s <strong>Key</strong> to get all the matching chords at the top, tap a chord in <span class="keycap">🖌 Stamp</span> mode, and tap above any word to drop it in place.</li>
+        <li>Need to adjust timing? Just <strong>drag any chord pill left or right</strong> with your finger or mouse!</li>
+      </ul>
+    </section>
+  </div>
+  <script>
+    (function () {
+      const origin = window.location.origin || '/';
+      const hostLabel = window.location.host || origin;
+      const urlLink = document.getElementById('guide-url-link');
+      const hostInline = document.getElementById('guide-host-inline');
+      if (urlLink) {
+        urlLink.href = origin;
+        urlLink.textContent = hostLabel;
+      }
+      if (hostInline) {
+        hostInline.textContent = hostLabel;
+      }
+      function applyTitle(songbookTitle) {
+        if (!songbookTitle) return;
+        document.title = songbookTitle + ' — Band Member Quick Guide';
+        const hero = document.getElementById('guide-hero-title');
+        const back = document.getElementById('guide-back-link');
+        if (hero) hero.textContent = songbookTitle + ' — Band Quick Guide';
+        if (back) back.textContent = '← Back to ' + songbookTitle;
+        document.querySelectorAll('.js-songbook-name').forEach((el) => {
+          el.textContent = songbookTitle;
+        });
+      }
+      fetch('/api/auth/me', { credentials: 'same-origin' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => { if (d && d.songbookTitle) applyTitle(d.songbookTitle); })
+        .catch(() => {});
+    })();
+  </script>
+</body>
+</html>

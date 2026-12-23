@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" id="meta-theme-color" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Offline-first shared band guitar tabs, chords, and stage setlists." />
+  <title>Songbook</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+  <link rel="stylesheet" href="/css/styles.css?v=1.22.0" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="Open Library Menu" title="Library & Band Filters">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="brand" id="brand-home" role="button" tabindex="0" title="Back to Song Library">
+          <img src="/icons/icon.svg" alt="" width="30" height="30" class="brand-icon" />
+          <div class="brand-text">
+            <div class="brand-title-row">
+              <span class="brand-title" id="brand-title-text">OPEN</span>
+              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.22.0</span>
+            </div>
+            <span class="brand-sub" id="brand-sub-text">SONGBOOK</span>
+          </div>
+        </div>
+        <button id="sync-badge" class="sync-badge" title="Pull latest songs, setlists &amp; app updates">
+          <span class="sync-dot"></span>
+          <span id="sync-icon" class="sync-icon">↻</span>
+          <span id="sync-label">Sync</span>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-install-pwa" class="pill-btn accent-outline hidden" title="Install app to home screen">
+          + Install<span class="hide-xs">&nbsp;App</span>
+        </button>
+        <button id="btn-import-ug" class="pill-btn" title="Search Ultimate Guitar &amp; Chordie.com, or Upload PDF Chord Sheets">
+          Import<span class="hide-xs">&nbsp;Songs</span>
+        </button>
+        <button id="btn-new-song" class="pill-btn primary" title="Add or paste a new song">
+          + Song
+        </button>
+        <button id="btn-theme" class="icon-btn hide-mobile-topbar" title="Toggle Stage Dark / Paper Light theme" aria-label="Toggle theme">
+          <span id="theme-icon">☀</span>
+        </button>
+        <button id="btn-help-guide" class="icon-btn hide-mobile-topbar" title="Band Quick-Start &amp; Ultimate Guitar Import Guide" aria-label="Help Guide">
+          ?
+        </button>
+        <button id="btn-active-member" class="member-switcher" title="Account &amp; Band Users">
+          <span id="active-member-avatar" class="avatar-sm">SB</span>
+          <span id="active-member-name" class="member-switcher-name">Account</span>
+          <span class="caret">▾</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Sidebar Drawer (Collections, Bandmates, Setlists) -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-section">
+          <div class="sidebar-heading">COLLECTIONS</div>
+          <button class="nav-item active" data-filter="mine" id="nav-mine">
+            <span class="nav-label">★ My Collection</span>
+            <span class="nav-count" id="count-mine">0</span>
+          </button>
+          <button class="nav-item" data-filter="all" id="nav-all">
+            <span class="nav-label">♫ Full Band Catalog</span>
+            <span class="nav-count" id="count-all">0</span>
+          </button>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-heading-row">
+            <span class="sidebar-heading">BAND MEMBERS</span>
+            <button id="btn-manage-members" class="text-link" title="Add or manage band members">+ Manage</button>
+          </div>
+          <div id="member-filter-list" class="member-list"></div>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-heading-row">
+            <span class="sidebar-heading">SETLISTS</span>
+            <button id="btn-new-setlist" class="text-link" title="Create shared or personal setlist">+ New</button>
+          </div>
+          <div id="setlist-nav-list" class="setlist-list"></div>
+        </div>
+
+        <div class="sidebar-footer-stack">
+          <div class="sidebar-footer">
+            <button id="btn-sidebar-sync" class="footer-btn" title="Pull latest band songs, setlists &amp; app updates">
+              ↻ Sync Latest
+            </button>
+            <button id="btn-export-backup" class="footer-btn" title="Download full offline JSON backup">
+              ↓ Backup
+            </button>
+          </div>
+          <div class="sidebar-footer mobile-sidebar-extras">
+            <button type="button" id="btn-sidebar-theme" class="footer-btn" title="Toggle Stage Dark / Paper Light theme">
+              ☀ Theme
+            </button>
+            <button type="button" id="btn-sidebar-help" class="footer-btn" title="Open Band Quick-Start Guide">
+              ? Guide
+            </button>
+          </div>
+          <button id="btn-clear-samples" class="footer-btn subtle hidden" title="Remove starter sample songs">
+            Clear Samples
+          </button>
+        </div>
+      </aside>
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- Primary Content Area -->
+      <main class="main-pane" id="main-pane">
+        <!-- VIEW 1: Library / Setlist Song List -->
+        <section id="view-library" class="library-view">
+          <div class="library-header">
+            <button type="button" id="update-ready-banner" class="update-ready-banner hidden">
+              ✦ A new Songbook update is ready — Tap here to refresh now
+            </button>
+            <div class="library-title-row">
+              <div>
+                <h1 id="library-heading" class="library-heading">My Collection</h1>
+                <p id="library-subtitle" class="library-subtitle">Your personal saved songs &amp; stage keys</p>
+              </div>
+              <div id="setlist-actions-bar" class="setlist-actions-bar hidden">
+                <button id="btn-duplicate-setlist" class="pill-btn" title="Duplicate this setlist so you can rework a copy without losing the original">⧉ Duplicate</button>
+                <button id="btn-print-setlist" class="pill-btn" title="Print big-font Stage Floor Setlist or Full Chord Packet">🖨 Print Setlist</button>
+                <button id="btn-edit-setlist" class="pill-btn">Edit Setlist</button>
+                <button id="btn-play-setlist" class="pill-btn primary">▶ Launch Setlist</button>
+              </div>
+            </div>
+
+            <div class="search-bar-row">
+              <div class="search-box">
+                <span class="search-icon">⌕</span>
+                <input type="search" id="search-input" placeholder="Search song title or artist (or &quot;key G&quot;, &quot;capo 3&quot;)..." autocomplete="off" />
+                <button id="btn-clear-search" class="clear-search hidden" aria-label="Clear search">×</button>
+              </div>
+              <button type="button" id="btn-search-lyrics" class="pill-btn lyrics-toggle-btn" title="Toggle searching inside sung song lyrics (off by default for crisp Title &amp; Artist search)">
+                + Lyrics
+              </button>
+              <select id="sort-select" class="sort-select" aria-label="Sort songs">
+                <option value="title">Title (A–Z)</option>
+                <option value="artist">Artist (A–Z)</option>
+                <option value="recent">Recently Updated</option>
+                <option value="key">Musical Key</option>
+              </select>
+            </div>
+            <div id="az-jump-bar" class="az-jump-bar" role="navigation" aria-label="Jump to starting letter"></div>
+          </div>
+
+          <div id="song-grid" class="song-grid"></div>
+        </section>
+
+        <!-- VIEW 2: Stage Song Viewer -->
+        <section id="view-song" class="song-view hidden">
+          <!-- Compact Wrapping Stage Toolbar (collapsible secondary controls on portrait phones) -->
+          <div id="stage-toolbar" class="stage-toolbar">
+            <div class="stage-toolbar-group">
+              <button id="btn-back-library" class="pill-btn" title="Back to song list">
+                ← Songs
+              </button>
+              <button id="btn-gig-mode" class="pill-btn accent-outline" title="Full Screen Stage View (maximize lyrics &amp; chords)">
+                ⛶ Full<span class="hide-xs">&nbsp;Screen</span>
+              </button>
+              <button type="button" id="btn-stage-more" class="pill-btn stage-more-btn" aria-expanded="false" title="Show Capo, Font Size, Collection, Setlist &amp; Edit options">
+                ⚙ More
+              </button>
+              <button id="btn-toggle-collection" class="pill-btn star-toggle stage-secondary-ctrl" title="Add or remove from your personal collection">
+                ★ My Collection
+              </button>
+              <button id="btn-add-to-setlist" class="pill-btn stage-secondary-ctrl" title="Add this song to a Setlist in 1 tap">
+                + Setlist
+              </button>
+              <button id="btn-share-song" class="pill-btn stage-secondary-ctrl" title="Add this song to other bandmates' lists">
+                + Band Lists
+              </button>
+            </div>
+
+            <div class="stage-toolbar-group">
+              <div class="control-cluster" title="Transpose chords for your personal view">
+                <span class="cluster-label">Key</span>
+                <button id="btn-trans-down" class="cluster-btn" aria-label="Transpose down">−</button>
+                <span id="label-transpose" class="cluster-val">0</span>
+                <button id="btn-trans-up" class="cluster-btn" aria-label="Transpose up">+</button>
+                <button id="btn-toggle-flats" class="cluster-btn enharmonic" title="Toggle Sharps (#) / Flats (b)">♯/♭</button>
+              </div>
+
+              <div class="control-cluster stage-secondary-ctrl" title="Personal Capo fret override">
+                <span class="cluster-label">Capo</span>
+                <button id="btn-capo-down" class="cluster-btn" aria-label="Capo down">−</button>
+                <span id="label-capo" class="cluster-val">0</span>
+                <button id="btn-capo-up" class="cluster-btn" aria-label="Capo up">+</button>
+              </div>
+
+              <div class="control-cluster scroll-cluster" title="Hands-free auto-scroll">
+                <button id="btn-autoscroll" class="cluster-btn scroll-play">▶ Scroll</button>
+                <button id="btn-speed-down" class="cluster-btn stage-secondary-ctrl" aria-label="Slower scroll">−</button>
+                <span id="label-speed" class="cluster-val stage-secondary-ctrl">2.5x</span>
+                <button id="btn-speed-up" class="cluster-btn stage-secondary-ctrl" aria-label="Faster scroll">+</button>
+              </div>
+
+              <div class="control-cluster stage-secondary-ctrl" title="Text size &amp; per-song 2-column tablet fit">
+                <button id="btn-font-down" class="cluster-btn">A−</button>
+                <button id="btn-font-up" class="cluster-btn">A+</button>
+                <button id="btn-toggle-cols" class="cluster-btn" title="2-Column Stage View (remembered per song)">2-Col</button>
+              </div>
+
+              <button id="btn-toggle-diagrams" class="pill-btn stage-secondary-ctrl" title="Show/hide guitar chord fretboard diagrams (auto-hidden to maximize lyrics on screen)">
+                Diagrams (<span id="diagram-count">0</span>)
+              </button>
+
+              <button id="btn-edit-current-song" class="pill-btn stage-secondary-ctrl" title="Edit song chords or save your own personal copy">
+                ✎ Edit
+              </button>
+            </div>
+          </div>
+
+          <!-- Floating Minimal Controls when in Full Screen View -->
+          <div id="gig-floating-bar" class="gig-floating-bar hidden">
+            <button type="button" id="btn-gig-font-down" class="gig-float-btn" title="Smaller Text">A−</button>
+            <button type="button" id="btn-gig-font-up" class="gig-float-btn" title="Larger Text">A+</button>
+            <button id="btn-gig-scroll" class="gig-float-btn" title="Toggle Auto-Scroll">▶ Scroll</button>
+            <button id="btn-exit-gig" class="gig-float-btn exit" title="Exit Full Screen">✕ Exit</button>
+          </div>
+
+          <!-- Song Stage Scroll Container -->
+          <div id="song-scroll-container" class="song-scroll-container">
+            <div class="song-header-card">
+              <div class="song-header-main">
+                <div class="song-header-compact-left">
+                  <h1 id="stage-song-title" class="stage-song-title">Song Title</h1>
+                  <span id="stage-song-artist" class="stage-song-artist">Artist</span>
+                  <div id="stage-member-pills" class="stage-member-pills"></div>
+                </div>
+                <div class="stage-badges">
+                  <span id="badge-wakelock" class="meta-badge wakelock hidden" title="Screen Wake Lock active — Android screen stays awake">☀ Awake</span>
+                  <span id="badge-concert-key" class="meta-badge key-badge">Key: G</span>
+                  <span id="badge-tempo" class="meta-badge hidden">120 BPM</span>
+                  <button type="button" id="btn-toggle-notes" class="meta-badge notes-toggle-pill" title="Show/hide your private stage notes">✎ Notes</button>
+                </div>
+              </div>
+
+              <!-- Per-Member Private Stage Notes -->
+              <div id="personal-notes-panel" class="personal-notes-panel hidden">
+                <label for="personal-notes-input" class="notes-label">My Personal Stage Notes (saved for <span id="notes-member-name">you</span> only):</label>
+                <textarea id="personal-notes-input" rows="2" placeholder="e.g. Start fingerpicking softly; harmonize 3rd above on chorus..."></textarea>
+              </div>
+            </div>
+
+            <!-- Collapsible Sticky Guitar Chord Diagrams Strip -->
+            <div id="chord-diagrams-strip" class="chord-diagrams-strip"></div>
+
+            <!-- Hidden 20-char monospace ruler matching #song-sheet font size for word-locked mobile chord wrapping -->
+            <span id="stage-char-ruler" class="stage-char-ruler" aria-hidden="true">00000000000000000000</span>
+
+            <!-- Rendered Song Sheet -->
+            <article id="song-sheet" class="song-sheet"></article>
+          </div>
+
+          <!-- Setlist Gig Runner Bottom Bar -->
+          <div id="setlist-runner-bar" class="setlist-runner-bar hidden">
+            <button id="btn-prev-set-song" class="pill-btn">◀ Prev</button>
+            <div class="setlist-runner-center">
+              <div id="setlist-runner-status" class="setlist-runner-status">Setlist • 1 / 4</div>
+              <div class="setlist-swipe-hint">Swipe left/right or tap Bluetooth foot pedal</div>
+            </div>
+            <button id="btn-next-set-song" class="pill-btn primary">Next ▶</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Floating Chord Voicing Popover (when tapping any chord inline) -->
+  <div id="chord-popover" class="chord-popover hidden" role="dialog" aria-label="Chord Diagram">
+    <div class="popover-header">
+      <strong id="popover-chord-name">G</strong>
+      <button id="btn-close-popover" class="icon-btn-sm" aria-label="Close">×</button>
+    </div>
+    <div id="popover-svg-wrap" class="popover-svg-wrap"></div>
+    <div class="popover-controls">
+      <button id="btn-prev-voicing" class="cluster-btn">◀</button>
+      <span id="popover-voicing-label" class="voicing-count">1 / 2</span>
+      <button id="btn-next-voicing" class="cluster-btn">▶</button>
+    </div>
+  </div>
+
+  <!-- MODAL 1: Add / Edit Song (Original Songwriter Studio + Raw UG Text Mode) -->
+  <div id="modal-song-editor" class="modal-overlay hidden">
+    <div class="modal-card modal-studio">
+      <div class="modal-header">
+        <div class="studio-header-left">
+          <h2 id="editor-modal-title">Original Song Studio</h2>
+          <div class="studio-mode-tabs">
+            <button type="button" id="tab-btn-visual" class="tab-btn active">✦ Visual Songwriter</button>
+            <button type="button" id="tab-btn-raw" class="tab-btn">{ } Raw Text / UG</button>
+          </div>
+        </div>
+        <button class="icon-btn-sm" data-close-modal="modal-song-editor">×</button>
+      </div>
+      <form id="form-song-editor" class="modal-body studio-body">
+        <input type="hidden" id="edit-song-id" />
+        <div class="form-grid-4">
+          <label class="field span-2">
+            <span>Song Title *</span>
+            <input type="text" id="edit-song-title" required placeholder="e.g. Midnight Highway" />
+          </label>
+          <label class="field span-2">
+            <span>Artist / Written By</span>
+            <input type="text" id="edit-song-artist" placeholder="e.g. Band Original" />
+          </label>
+          <label class="field">
+            <span>Played Key</span>
+            <input type="text" id="edit-song-key" placeholder="e.g. G, Am, D" />
+          </label>
+          <label class="field">
+            <span>Capo Fret</span>
+            <input type="number" id="edit-song-capo" min="0" max="14" value="0" />
+          </label>
+          <label class="field">
+            <span>Tempo (BPM)</span>
+            <input type="number" id="edit-song-tempo" min="0" max="300" placeholder="Optional" />
+          </label>
+          <label class="field">
+            <span>Tags (comma-separated)</span>
+            <input type="text" id="edit-song-tags" placeholder="Original, Country, Waltz" />
+          </label>
+        </div>
+
+        <!-- PANE A: VISUAL SONGWRITER STUDIO -->
+        <div id="songwriter-visual-pane" class="sw-studio-pane">
+          <!-- Hidden 20-char monospace ruler for exact 1ch pixel measurement at any DPI/zoom -->
+          <span id="sw-char-ruler" class="sw-char-ruler" aria-hidden="true">00000000000000000000</span>
+
+          <!-- Sticky Key Chord Palette & Placement Mode Deck -->
+          <div class="sw-deck">
+            <div class="sw-deck-top">
+              <div class="sw-deck-controls">
+                <select id="sw-key-select" class="sort-select sw-key-select" aria-label="Key of Song"></select>
+                <div class="control-cluster">
+                  <button type="button" id="sw-mode-stamp" class="cluster-btn active" title="Pick a chord once, then tap anywhere above lyrics to stamp it">🖌 Stamp</button>
+                  <button type="button" id="sw-mode-spot" class="cluster-btn" title="Tap a spot above a word first, then pick or type a chord">▼ Click-Spot</button>
+                </div>
+                <div class="sw-custom-add">
+                  <input type="text" id="sw-custom-chord-input" placeholder="Custom (e.g. F#m7)" />
+                  <button type="button" id="btn-sw-add-custom" class="cluster-btn" title="Add chord to palette">+ Add</button>
+                </div>
+              </div>
+              <div id="sw-mode-hint" class="sw-mode-hint"></div>
+            </div>
+
+            <div class="sw-palette-row">
+              <div id="sw-palette-groups" class="sw-palette-groups"></div>
+              <div id="sw-mini-diagram" class="sw-mini-diagram" title="Fretboard preview of active chord"></div>
+            </div>
+
+            <!-- Selected Placed Chord Fine-Move / Swap / Delete Bar -->
+            <div id="sw-selected-bar" class="sw-selected-bar hidden">
+              <span class="sw-sel-title">Move / Edit Chord (<span id="sw-selected-col-label">Col 1</span>):</span>
+              <button type="button" id="btn-sw-nudge-left4" class="cluster-btn" title="Move left 4 letters">◀◀</button>
+              <button type="button" id="btn-sw-nudge-left1" class="cluster-btn" title="Move left 1 letter">◀</button>
+              <input type="text" id="sw-selected-chord-input" class="sw-sel-input" aria-label="Edit chord name" />
+              <button type="button" id="btn-sw-nudge-right1" class="cluster-btn" title="Move right 1 letter">▶</button>
+              <button type="button" id="btn-sw-nudge-right4" class="cluster-btn" title="Move right 4 letters">▶▶</button>
+              <button type="button" id="btn-sw-del-chord" class="pill-btn danger" style="height:28px;font-size:12px">🗑 Remove</button>
+              <button type="button" id="btn-sw-done-chord" class="pill-btn" style="height:28px;font-size:12px">Done</button>
+            </div>
+
+            <!-- Structure & Paste Lyrics Action Bar -->
+            <div class="sw-structure-bar">
+              <button type="button" id="btn-sw-toggle-paste" class="pill-btn accent-outline" style="height:30px;font-size:12px">📋 Paste Lyrics</button>
+              <span class="sw-sep">|</span>
+              <button type="button" class="sw-struct-btn" data-sw-add-section="Intro">+ Intro</button>
+              <button type="button" class="sw-struct-btn" data-sw-add-section="Verse">+ Verse</button>
+              <button type="button" class="sw-struct-btn" data-sw-add-section="Chorus">+ Chorus</button>
+              <button type="button" class="sw-struct-btn" data-sw-add-section="Bridge">+ Bridge</button>
+              <button type="button" class="sw-struct-btn" data-sw-add-section="Instrumental">+ Solo/Break</button>
+              <button type="button" class="sw-struct-btn" data-sw-add-section="Outro">+ Outro</button>
+              <span class="sw-sep">|</span>
+              <button type="button" id="btn-sw-add-lyric" class="sw-struct-btn">+ Lyric Line</button>
+              <button type="button" id="btn-sw-add-bar" class="sw-struct-btn">+ Chord Bar</button>
+              <button type="button" id="btn-sw-add-tab" class="sw-struct-btn">+ Riff Tab</button>
+            </div>
+
+            <!-- Collapsible Bulk Lyric Paste Drawer -->
+            <div id="sw-paste-drawer" class="sw-paste-drawer hidden">
+              <div class="sw-paste-label">
+                Paste or type your song lyrics below (blank lines create stanza breaks; every line automatically gets a spacious chord lane above it):
+              </div>
+              <textarea id="sw-paste-textarea" rows="5" placeholder="[Verse 1]
+Paste your lyrics here from Notes, Word, or email...
+Or type them out line by line!"></textarea>
+              <div style="display:flex;justify-content:flex-end;margin-top:6px">
+                <button type="button" id="btn-sw-apply-paste" class="pill-btn primary" style="height:32px">Build Chord Lanes from Lyrics</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Visual Chord + Lyric Lines Canvas -->
+          <div id="sw-canvas" class="sw-canvas"></div>
+        </div>
+
+        <!-- PANE B: RAW TEXT / ULTIMATE GUITAR MARKUP -->
+        <div id="songwriter-raw-pane" class="hidden">
+          <label class="field">
+            <div class="field-label-row">
+              <span>Chords &amp; Lyrics / ASCII Tab</span>
+              <span class="field-hint">Switch back to <strong>✦ Visual Songwriter</strong> anytime — both views stay in sync</span>
+            </div>
+            <textarea id="edit-song-content" rows="16" class="mono-textarea" placeholder="[Verse 1]
+G                         C          G
+Rolling down the highway at the break of day..."></textarea>
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-delete-song" class="pill-btn danger hidden">Delete Song</button>
+          <button type="button" id="btn-save-song-copy" class="pill-btn accent-outline hidden" title="Save your edits as a separate personal copy without changing the shared version">⧉ Save as Copy</button>
+          <div class="spacer"></div>
+          <button type="button" class="pill-btn" data-close-modal="modal-song-editor">Cancel</button>
+          <button type="submit" id="btn-submit-song-editor" class="pill-btn primary">Save Song</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 2: Foolproof Ultimate Guitar Song Finder & Importer -->
+  <div id="modal-ug-import" class="modal-overlay hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2>Import Songs — Ultimate Guitar, Chordie.com &amp; PDFs</h2>
+        <button class="icon-btn-sm" data-close-modal="modal-ug-import">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="import-tabs" style="flex-wrap:wrap">
+          <button type="button" class="tab-btn active" data-import-tab="search">⌕ 1. Search Songs</button>
+          <button type="button" class="tab-btn" data-import-tab="pdfs">📄 2. Upload PDFs</button>
+          <button type="button" class="tab-btn" data-import-tab="urls">🔗 3. Paste Link</button>
+          <button type="button" class="tab-btn" data-import-tab="files">📁 4. Move All "My Tabs"</button>
+        </div>
+
+        <!-- TAB 1 (DEFAULT & EASIEST): Unified Ultimate Guitar + Chordie.com Search -->
+        <div id="import-pane-search" class="import-pane">
+          <div class="catalog-source-row">
+            <span class="catalog-source-label">Search Catalog:</span>
+            <div id="catalog-source-pills" class="catalog-source-pills">
+              <button type="button" class="source-filter-pill active" data-search-source="both">All (UG + Chordie)</button>
+              <button type="button" class="source-filter-pill" data-search-source="ug">Ultimate Guitar</button>
+              <button type="button" class="source-filter-pill" data-search-source="chordie">Chordie.com</button>
+            </div>
+          </div>
+          <form id="form-ug-search" class="ug-search-bar">
+            <input type="search" id="ug-search-input" placeholder="Song or Artist — e.g. Don Williams, Peaceful Easy Feeling, Lodi..." autocomplete="off" />
+            <button type="submit" id="btn-ug-search-go" class="pill-btn primary">Search</button>
+          </form>
+          <div id="ug-results-toolbar" class="ug-results-toolbar hidden">
+            <input type="search" id="ug-results-filter" class="ug-results-filter" placeholder="Filter within results..." autocomplete="off" />
+            <div class="ug-results-toggles">
+              <span id="ug-results-summary" class="ug-results-summary"></span>
+              <button type="button" id="btn-ug-sort" class="pill-btn" style="height:32px;font-size:12px">Sort: Popular</button>
+              <button type="button" id="btn-ug-group" class="pill-btn accent-outline" style="height:32px;font-size:12px">1 Best / Song</button>
+            </div>
+          </div>
+          <div id="ug-search-results" class="ug-search-results">
+            <div class="ug-search-placeholder">Search <strong>Ultimate Guitar</strong> and <strong>Chordie.com</strong> at the same time — type any Song Title or Artist Name above and tap <strong>+ Add to My Songs</strong>!</div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Upload PDF Chord Sheets (Parses Chords & Lyrics + Auto-Discards PDFs!) -->
+        <div id="import-pane-pdfs" class="import-pane hidden">
+          <div class="easy-steps-cards">
+            <div class="easy-step-card">
+              <span class="step-num">1</span>
+              <div>
+                <strong>Select one or dozens of PDF song sheets at once:</strong><br />
+                Works with Word, Google Docs, Ultimate Guitar <strong>Download PDF / Personal Tab PDFs</strong>, or scanned sheets — automatically extracts <strong>Title, Artist, Played Key, Capo</strong>, and aligns every chord right over the matching word!
+              </div>
+            </div>
+            <div class="easy-step-card">
+              <span class="step-num">2</span>
+              <div>
+                <strong>Zero PDF clutter kept in the app:</strong><br />
+                Each PDF is converted into a clean, transposable Songbook chart in <strong id="import-pdf-target-member">your</strong> collection, and the bulky PDF file is <strong>immediately discarded</strong> so the app stays lightning-fast and tiny.
+              </div>
+            </div>
+          </div>
+
+          <label class="dropzone" id="pdf-dropzone" style="margin-top:12px">
+            <input type="file" id="pdf-file-input" multiple accept=".pdf,application/pdf" hidden />
+            <div class="dropzone-title">📄 Click Here to Choose PDF Song Files (or Drag &amp; Drop)</div>
+            <div class="dropzone-sub">Select 1 or 100+ <code>.pdf</code> chord sheets — parsed in memory &amp; PDFs auto-discarded</div>
+          </label>
+        </div>
+
+        <!-- TAB 3: Paste Song Link (Ultimate Guitar or Chordie.com!) -->
+        <div id="import-pane-urls" class="import-pane hidden">
+          <div class="easy-steps-cards">
+            <div class="easy-step-card">
+              <span class="step-num">1</span>
+              <div>In <strong>Ultimate Guitar</strong> (any song, <strong>Personal Tab</strong> via <em>Share → Copy Link</em>, or shared playlist) or <strong>Chordie.com</strong>, copy the link.</div>
+            </div>
+            <div class="easy-step-card">
+              <span class="step-num">2</span>
+              <div>Tap <strong>Paste Clipboard</strong> below (or paste one or more links) and click <strong>Import</strong>!</div>
+            </div>
+          </div>
+          <textarea id="ug-urls-input" rows="6" class="mono-textarea" style="width:100%;margin-top:12px;padding:12px 14px;border-radius:11px;border:1.5px solid var(--border);background:var(--bg-input);color:var(--text-main)" placeholder="https://tabs.ultimate-guitar.com/tab/...&#10;https://tabs.ultimate-guitar.com/user/tab/view?h=...&#10;https://www.chordie.com/source-songs/..."></textarea>
+          <div style="margin-top:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <button type="button" id="btn-paste-ug-clipboard" class="pill-btn">📋 Paste Clipboard</button>
+            <button type="button" id="btn-import-ug-urls" class="pill-btn primary">Import into My Songs</button>
+          </div>
+        </div>
+
+        <!-- TAB 3: Move Entire "My Tabs" Library in 3 Easy Steps (Zero Code!) -->
+        <div id="import-pane-files" class="import-pane hidden">
+          <p class="helper-text" style="margin-bottom:10px">
+            Want to bring over your <strong>entire saved Ultimate Guitar library at once</strong> from a computer? Just follow these 3 simple steps into <strong id="import-target-member">your</strong> collection:
+          </p>
+          <div class="easy-steps-cards">
+            <div class="easy-step-card">
+              <span class="step-num">1</span>
+              <div>
+                <strong>Open your saved list on Ultimate Guitar:</strong>
+                <div style="margin-top:6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <a href="https://www.ultimate-guitar.com/user/mytabs" target="_blank" rel="noopener" class="inline-action-btn">↗ Open "My Tabs" on Ultimate Guitar</a>
+                  <span style="color:var(--text-muted);font-size:13px">(sign in on UG if asked)</span>
+                </div>
+              </div>
+            </div>
+            <div class="easy-step-card">
+              <span class="step-num">2</span>
+              <div>
+                <strong>Save that page to your computer:</strong><br />
+                Right-click any empty spot on that page, click <strong>Save as...</strong> (or press <code>Ctrl + S</code> on Windows / <code>Cmd + S</code> on Mac), and click <strong>Save</strong>.
+              </div>
+            </div>
+            <div class="easy-step-card">
+              <span class="step-num">3</span>
+              <div>
+                <strong>Pick that saved file below:</strong><br />
+                Click the gold box below and select the <code>My tabs...html</code> file from your <strong>Downloads</strong> folder!
+              </div>
+            </div>
+          </div>
+
+          <label class="dropzone" id="ug-dropzone" style="margin-top:12px">
+            <input type="file" id="ug-file-input" multiple accept=".html,.htm,.json,.txt,.cho,.pro,.pdf" hidden />
+            <div class="dropzone-title">📁 Click Here to Choose Your Saved File (or Drag &amp; Drop)</div>
+            <div class="dropzone-sub">Accepts saved Ultimate Guitar <code>.html</code> pages, <code>.pdf</code> chord sheets, <code>.json</code> backups, or <code>.txt</code> charts</div>
+          </label>
+
+          <details class="advanced-fold">
+            <summary>Advanced: Multi-page &amp; Private Personal Tab console script (grabs all pages, Personal Tabs &amp; saved UG transpositions)</summary>
+            <div class="code-box-wrap" style="margin-top:8px">
+              <button type="button" id="btn-copy-ug-script" class="pill-btn">Copy Exporter Script</button>
+              <pre id="ug-script-preview" class="code-preview"></pre>
+            </div>
+          </details>
+        </div>
+
+        <!-- Shared Duplicate-Handling Bar (visible across PDF Upload, Paste Link & Bulk File tabs!) -->
+        <div id="import-shared-dup-row" class="duplicate-row hidden">
+          <label for="import-dup-mode">If a song with the same title is already in the Band Catalog:</label>
+          <select id="import-dup-mode" class="sort-select">
+            <option value="collection">Link existing song (keeps UG Personal Tabs as separate copy)</option>
+            <option value="create">Always import as a separate copy</option>
+            <option value="overwrite">Update catalog song with imported version</option>
+          </select>
+        </div>
+
+        <!-- Shared Live Import Progress / Status Banner (visible across all tabs) -->
+        <div id="import-preview-status" class="import-status hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 7: Friendly Band Quick-Start & UG Import Guide -->
+  <div id="modal-help" class="modal-overlay hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2 id="help-modal-heading">Songbook — Band Quick Guide</h2>
+        <button class="icon-btn-sm" data-close-modal="modal-help">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="help-grid">
+          <div class="help-card">
+            <h3>1. Install on Phone or Tablet (Works Offline!)</h3>
+            <ul>
+              <li><strong>Android (Chrome):</strong> Tap <strong>+ Install App</strong> at the top (or tap Chrome's <code>⋮</code> menu → <strong>Add to Home screen / Install app</strong>).</li>
+              <li><strong>iPad / iPhone (Safari):</strong> Tap the <strong>Share</strong> icon (square with up arrow) → <strong>Add to Home Screen</strong>.</li>
+              <li><strong>Before a Gig with No Wi-Fi:</strong> Tap <strong>● ↻ Sync</strong> at the top while on Wi-Fi — all songs &amp; setlists stay saved on your device!</li>
+            </ul>
+          </div>
+
+          <div class="help-card">
+            <h3>2. Adding Songs (UG, Chordie.com &amp; PDFs)</h3>
+            <ul>
+              <li><strong>Unified Search (Easiest):</strong> Tap <strong>Import Songs → 1. Search Songs</strong> to search <strong>Ultimate Guitar &amp; Chordie.com</strong> together in 1 tap!</li>
+              <li><strong>Upload PDFs:</strong> Tap <strong>Import Songs → 2. Upload PDFs</strong> and select all your PDF chord sheets — they convert into live transposable songs and the PDFs are discarded automatically!</li>
+              <li><strong>Paste Link or Move All "My Tabs":</strong> Use Tab 3 to paste any UG or Chordie link, or Tab 4 on a computer to move your whole saved UG library.</li>
+            </ul>
+          </div>
+
+          <div class="help-card">
+            <h3>3. Your Key, Capo &amp; Stage Controls</h3>
+            <ul>
+              <li><strong>Your Personal Key &amp; Capo:</strong> Changing <strong>Key −/+</strong> or <strong>Capo −/+</strong> inside a song saves automatically for <em>you only</em> without changing anyone else's chart!</li>
+              <li><strong>Full Screen View:</strong> Tap <strong>⛶ Full Screen</strong> inside any song to fill 95% of your screen with chords &amp; lyrics (tap blank space for controls).</li>
+              <li><strong>Setlists &amp; Printing:</strong> Anyone can create or edit a <strong>Setlist</strong> in the left menu — tap <strong>🖨 Print Setlist</strong> for a big-font stage floor sheet!</li>
+              <li><strong>Bluetooth Foot Pedals:</strong> Works in any pedal mode — Right pedal scrolls down a screen (and advances to the Next Song at the end of a chart); Left pedal scrolls up / Previous Song; Space toggles Auto-Scroll!</li>
+            </ul>
+          </div>
+
+          <div class="help-card">
+            <h3>4. Writing Originals</h3>
+            <ul>
+              <li>Tap <strong>+ Song</strong> to open the <strong>Original Song Studio</strong>.</li>
+              <li>Paste your lyrics, pick your <strong>Key</strong>, tap a chord to arm <strong>🖌 Stamp</strong>, and tap above any word to drop chords — drag any chord left or right to move it!</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <a href="/guide.html" target="_blank" rel="noopener" class="pill-btn primary" style="text-decoration:none">↗ Open Printable / Shareable Band Guide Page</a>
+          <div class="spacer"></div>
+          <button type="button" class="pill-btn" data-close-modal="modal-help">Got It</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 3: My Account & Admin Full User CRUD Manager -->
+  <div id="modal-members" class="modal-overlay hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2 id="members-modal-heading">Account &amp; Band Users</h2>
+        <button class="icon-btn-sm" data-close-modal="modal-members">×</button>
+      </div>
+      <div class="modal-body">
+        <!-- Signed-in Account Banner -->
+        <div class="account-banner" id="account-banner">
+          <div class="account-banner-left">
+            <span id="account-banner-avatar" class="avatar-sm" style="width:38px;height:38px;font-size:14px">SB</span>
+            <div>
+              <div class="account-banner-name">
+                <span id="account-banner-title">Band Member</span>
+                <span id="account-admin-badge" class="admin-pill hidden">ADMIN</span>
+              </div>
+              <div id="account-banner-role" class="member-pick-role">Signed in for 365 days on this device</div>
+            </div>
+          </div>
+          <div class="account-banner-actions">
+            <button type="button" id="btn-edit-my-profile" class="pill-btn">✎ Edit My Profile / Password</button>
+            <button type="button" id="btn-logout" class="pill-btn danger">Sign Out</button>
+          </div>
+        </div>
+
+        <!-- User Create / Edit Form Drawer (Self edit or Admin CRUD) -->
+        <form id="form-user-crud" class="user-crud-panel hidden">
+          <div class="crud-panel-header">
+            <strong id="user-crud-title">Edit User</strong>
+            <button type="button" id="btn-cancel-user-crud" class="text-link">Cancel</button>
+          </div>
+          <input type="hidden" id="crud-user-id" />
+          <div class="form-grid-4">
+            <label class="field span-2">
+              <span>Full Name *</span>
+              <input type="text" id="crud-user-name" required placeholder="e.g. Alex Rivera" />
+            </label>
+            <label class="field">
+              <span>Login Username *</span>
+              <input type="text" id="crud-user-username" required placeholder="e.g. alex" />
+            </label>
+            <label class="field">
+              <span>Instruments / Role</span>
+              <input type="text" id="crud-user-role" placeholder="e.g. Drums • Vocals" />
+            </label>
+            <label class="field span-2">
+              <span id="crud-pwd-label">New Password / PIN (leave blank to keep current)</span>
+              <input type="password" id="crud-user-password" autocomplete="new-password" placeholder="Password" />
+            </label>
+            <label class="field">
+              <span>Avatar Color</span>
+              <input type="color" id="crud-user-color" value="#f59e0b" style="height:38px;padding:3px;width:100%" />
+            </label>
+            <label class="field" id="crud-admin-field">
+              <span>Access Level</span>
+              <select id="crud-user-admin" class="sort-select" style="height:38px">
+                <option value="0">Band Member</option>
+                <option value="ghost">Ghost User (Hidden from Band)</option>
+                <option value="1">Admin (Full Access)</option>
+              </select>
+            </label>
+          </div>
+          <div class="crud-panel-footer">
+            <label id="crud-reset-pwd-wrap" class="checkbox-inline hidden">
+              <input type="checkbox" id="crud-clear-password" />
+              <span>Require user to choose a new password on next sign-in</span>
+            </label>
+            <div class="spacer"></div>
+            <button type="submit" class="pill-btn primary">Save User</button>
+          </div>
+        </form>
+
+        <!-- Admin-Only Songbook Branding & Band Roster CRUD Section -->
+        <div id="admin-users-section" class="admin-users-section hidden">
+          <form id="form-songbook-settings" class="admin-settings-box">
+            <div class="sidebar-heading-row" style="padding:0">
+              <span class="sidebar-heading" style="padding:0">SONGBOOK BRANDING &amp; STAGE UNLOCK (ADMIN)</span>
+            </div>
+            <div class="form-grid-4">
+              <label class="field span-2">
+                <span>Band / Songbook Name</span>
+                <input type="text" id="settings-band-name" required maxlength="60" placeholder="e.g. Midnight Ramblers" />
+              </label>
+              <label class="field span-2">
+                <span id="settings-emergency-label">Emergency Offline Stage Password (Optional)</span>
+                <input type="password" id="settings-emergency-pwd" autocomplete="new-password" placeholder="Leave blank to keep current" />
+              </label>
+            </div>
+            <div class="crud-panel-footer">
+              <label id="settings-clear-emergency-wrap" class="checkbox-inline hidden">
+                <input type="checkbox" id="settings-clear-emergency" />
+                <span>Disable Emergency Offline Stage Password</span>
+              </label>
+              <div class="spacer"></div>
+              <button type="submit" class="pill-btn primary" style="height:32px;font-size:12.5px">Save Songbook Settings</button>
+            </div>
+          </form>
+
+          <div class="sidebar-heading-row" style="padding:0">
+            <span class="sidebar-heading" style="padding:0">ALL BAND USERS (ADMIN FULL CRUD)</span>
+            <button type="button" id="btn-admin-add-user" class="pill-btn primary" style="height:30px;font-size:12px">+ Add User</button>
+          </div>
+          <div id="admin-users-list" class="admin-users-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL 8: First-Run Songbook Setup Wizard (Only shown when database has 0 users) -->
+  <div id="modal-setup" class="modal-overlay hidden">
+    <div class="modal-card setup-card">
+      <div class="modal-header">
+        <h2>Welcome — Set Up Your Songbook</h2>
+      </div>
+      <form id="form-setup" class="modal-body">
+        <div class="setup-hero-note">
+          Create your <strong>Admin account</strong> and name your songbook. Once launched, you can add bandmates, search &amp; import charts from <strong>Ultimate Guitar</strong>, <strong>Chordie.com</strong>, or <strong>PDFs</strong>, and sync tablets for 100% offline gigs.
+        </div>
+
+        <div class="form-grid-4">
+          <label class="field span-4" style="grid-column: 1 / -1">
+            <span>Band or Songbook Name *</span>
+            <input type="text" id="setup-band-name" required maxlength="60" placeholder="e.g. Midnight Ramblers (or My Acoustic Songbook)" />
+          </label>
+          <label class="field span-2">
+            <span>Your Full Name (Admin) *</span>
+            <input type="text" id="setup-admin-name" required maxlength="80" placeholder="e.g. Alex Rivera" />
+          </label>
+          <label class="field">
+            <span>Login Username *</span>
+            <input type="text" id="setup-admin-username" required maxlength="32" placeholder="e.g. alex" />
+          </label>
+          <label class="field">
+            <span>Instruments / Role</span>
+            <input type="text" id="setup-admin-role" maxlength="120" placeholder="e.g. Vocals • Guitar" />
+          </label>
+          <label class="field span-2">
+            <span>Admin Password / PIN (3+ chars) *</span>
+            <input type="password" id="setup-admin-password" autocomplete="new-password" required minlength="3" placeholder="Choose your password..." />
+          </label>
+          <label class="field span-2">
+            <span>Emergency Offline Stage Password (Optional)</span>
+            <input type="password" id="setup-emergency-password" autocomplete="new-password" placeholder="Optional offline stage unlock..." />
+          </label>
+        </div>
+
+        <label class="checkbox-inline" style="margin-top:2px">
+          <input type="checkbox" id="setup-include-samples" checked />
+          <span>Include 4 starter sample songs &amp; sample setlist (can be cleared in 1 click anytime)</span>
+        </label>
+
+        <div id="setup-error-msg" class="login-error hidden"></div>
+
+        <button type="submit" id="btn-setup-submit" class="pill-btn primary" style="width:100%;height:42px;margin-top:4px;font-size:14.5px">
+          Launch My Songbook →
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 5: Persistent Sign-In Screen (365-Day Remembered Session) -->
+  <div id="modal-login" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="login-modal-heading">Sign In to Songbook</h2>
+      </div>
+      <form id="form-login" class="modal-body">
+        <p class="helper-text">
+          Enter your first name (or tap your card) and password. Once signed in, this device stays logged in for <strong>1 full year</strong> (online &amp; offline).
+        </p>
+        <div id="login-member-grid" class="member-picker-grid"></div>
+
+        <div id="login-password-box" class="login-password-box">
+          <label class="field">
+            <span>Login Username (First Name)</span>
+            <input type="text" id="login-username-input" autocomplete="username" required placeholder="Enter your username or first name..." />
+          </label>
+          <label class="field">
+            <span id="login-password-prompt">Password</span>
+            <input type="password" id="login-password-input" autocomplete="current-password" required minlength="3" placeholder="Enter password..." />
+          </label>
+          <div id="login-error-msg" class="login-error hidden"></div>
+          <button type="submit" id="btn-login-submit" class="pill-btn primary" style="width:100%;height:40px;margin-top:6px">
+            Sign In &amp; Remember Me
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 6: Add Song to Bandmates' Lists -->
+  <div id="modal-share-song" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Add Song to Bandmates’ Lists</h2>
+        <button class="icon-btn-sm" data-close-modal="modal-share-song">×</button>
+      </div>
+      <form id="form-share-song" class="modal-body">
+        <p class="helper-text" id="share-song-helper">
+          Check the bandmates whose collection should include <strong id="share-song-title">this song</strong>:
+        </p>
+        <div style="display:flex;justify-content:flex-end">
+          <button type="button" id="btn-share-select-all" class="text-link">✓ Select All Bandmates</button>
+        </div>
+        <div id="share-member-checkboxes" class="admin-users-list"></div>
+        <div class="modal-footer">
+          <div class="spacer"></div>
+          <button type="button" class="pill-btn" data-close-modal="modal-share-song">Cancel</button>
+          <button type="submit" class="pill-btn primary">Update Lists</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 4: Create / Edit Setlist -->
+  <div id="modal-setlist" class="modal-overlay hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2 id="setlist-modal-title">New Setlist</h2>
+        <button class="icon-btn-sm" data-close-modal="modal-setlist">×</button>
+      </div>
+      <form id="form-setlist" class="modal-body">
+        <input type="hidden" id="edit-setlist-id" />
+        <div class="form-grid-4">
+          <label class="field span-2">
+            <span>Setlist Name *</span>
+            <input type="text" id="edit-setlist-name" required placeholder="e.g. Friday Night Benefit — Set 1" />
+          </label>
+          <label class="field">
+            <span>Visibility</span>
+            <select id="edit-setlist-shared" class="sort-select">
+              <option value="1">Shared Band Setlist</option>
+              <option value="0">My Personal Setlist</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Gig Date</span>
+            <input type="date" id="edit-setlist-date" />
+          </label>
+        </div>
+
+        <div class="setlist-builder">
+          <div class="builder-col">
+            <div class="builder-heading-row">
+              <div class="builder-heading">Available Songs (tap + to add)</div>
+              <div id="setlist-avail-scope" class="builder-scope-pills">
+                <button type="button" class="scope-pill" data-setlist-scope="mine">My Songs</button>
+                <button type="button" class="scope-pill active" data-setlist-scope="all">All Band</button>
+              </div>
+            </div>
+            <input type="search" id="setlist-song-filter" class="builder-search" placeholder="Filter songs by title or artist..." />
+            <div id="setlist-available-songs" class="builder-list"></div>
+          </div>
+          <div class="builder-col">
+            <div class="builder-heading">Setlist Order (<span id="setlist-selected-count">0</span> songs — drag ⠿ to reorder)</div>
+            <div id="setlist-chosen-songs" class="builder-list"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btn-delete-setlist" class="pill-btn danger hidden">Delete Setlist</button>
+          <button type="button" id="btn-modal-dup-setlist" class="pill-btn hidden" title="Save a separate copy of this setlist">⧉ Duplicate</button>
+          <div class="spacer"></div>
+          <button type="button" class="pill-btn" data-close-modal="modal-setlist">Cancel</button>
+          <button type="submit" class="pill-btn primary">Save Setlist</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 7: Quick 1-Tap Add Song to Setlist -->
+  <div id="modal-quick-setlist" class="modal-overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Add to Setlist</h2>
+        <button class="icon-btn-sm" data-close-modal="modal-quick-setlist">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="helper-text">
+          Tap a setlist below to add or remove <strong id="quick-setlist-song-title">this song</strong>:
+        </p>
+        <div id="quick-setlist-list" class="admin-users-list"></div>
+        <div class="modal-footer">
+          <button type="button" id="btn-quick-new-setlist" class="pill-btn accent-outline">+ Create New Setlist with This Song</button>
+          <div class="spacer"></div>
+          <button type="button" class="pill-btn primary" data-close-modal="modal-quick-setlist">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/js/brand-config.js?v=1.22.0"></script>
+  <script src="/js/chord-engine.js?v=1.22.0"></script>
+  <script src="/js/pdf-song-parser.js?v=1.22.0"></script>
+  <script src="/js/offline-db.js?v=1.22.0"></script>
+  <script src="/js/songwriter-editor.js?v=1.22.0"></script>
+  <script src="/js/app.js?v=1.22.0"></script>
+</body>
+</html>
