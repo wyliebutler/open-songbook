@@ -1,5 +1,7 @@
 data/
 backups/
+docs/
+scripts/
 tests/
 node_modules/
 .git/
