@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.22.1';
+  const CLIENT_APP_VERSION = '1.22.2';
   const REHEARSAL_POLL_MS = 60000;
   const BRAND = window.SONGBOOK_BRAND || {
     appSlug: 'open-songbook',

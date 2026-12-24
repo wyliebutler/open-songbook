@@ -262,7 +262,7 @@ async function run() {
   await test('GET /healthz, First-Run Setup (when empty), and /api/auth/me confirm Admin & zero password_hash leaks', async () => {
     let r = await api('/healthz');
     assert.equal(r.status, 200);
-    assert.equal(r.json.appVersion, '1.22.1', 'Expected appVersion 1.22.1 handshake in /healthz');
+    assert.equal(r.json.appVersion, '1.22.2', 'Expected appVersion 1.22.2 handshake in /healthz');
 
     if (r.json.needsSetup) {
       const setupRes = await api('/api/setup', {
@@ -358,8 +358,8 @@ async function run() {
     assert.ok(css.includes('body.gig-mode'), 'Missing Gig Mode stylesheet rules');
     assert.ok(css.includes('@media (min-width: 640px)'), 'Missing 640px portrait tablet 2-Col media query');
     assert.ok(js.includes('enterGigMode') && js.includes('touchstart') && js.includes('touchend'), 'Missing Gig Mode or touch swipe handlers in app.js');
-    assert.ok(sw.includes('songbook-shell-v33'), 'Service worker cache version not bumped to v33');
-    assert.ok(html.includes('id="btn-end-back-library"') && html.includes('id="btn-gig-back-library"') && css.includes('nav-back-btn') && css.includes('body.song-open'), 'Missing sky-blue topbar/end-of-song back buttons');
+    assert.ok(sw.includes('songbook-shell-v34'), 'Service worker cache version not bumped to v34');
+    assert.ok(html.includes('id="btn-end-back-library"') && html.includes('id="btn-gig-back-library"') && html.includes('mobile-menu-btn') && css.includes('nav-back-btn') && css.includes('body.song-open') && css.includes('.icon-btn.mobile-menu-btn'), 'Missing sky-blue back buttons or gold mobile lists menu button');
     assert.ok(html.includes('id="btn-stage-more"') && html.includes('id="stage-char-ruler"') && html.includes('id="btn-save-song-copy"') && html.includes('id="import-shared-dup-row"'), 'Missing collapsible phone stage toolbar, word-wrap ruler, Save as Copy button, or shared duplicate selector');
     assert.ok(js.includes('wrapChordLyricPair') && js.includes('ensureBackSentinel') && js.includes('getEffectivePlayedKey'), 'Missing word-locked chord wrapping, Android Back popstate guard, or transposed musical key sort');
     assert.ok(css.includes('drag-drop-slot') && css.includes('drag-floating-clone'), 'Missing visual drop-slot & floating clone drag styles');

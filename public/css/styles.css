@@ -341,6 +341,18 @@ body.song-open #brand-home {
   font-size: 16px;
 }
 
+.icon-btn.mobile-menu-btn {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b1120;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.28);
+}
+
+.icon-btn.mobile-menu-btn:hover {
+  background: var(--accent-bright);
+  border-color: var(--accent-bright);
+}
+
 .icon-btn-sm {
   width: 30px;
   height: 30px;
