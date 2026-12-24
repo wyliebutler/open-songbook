@@ -9,11 +9,13 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/node-%3E%3D22.5.0%20%7C%2024%20LTS-339933?logo=nodedotjs&logoColor=white" alt="Node >= 22.5" />
+    <a href="https://github.com/wyliebutler/open-songbook/actions/workflows/ci.yml"><img src="https://github.com/wyliebutler/open-songbook/actions/workflows/ci.yml/badge.svg" alt="CI &amp; Multi-Arch Docker" /></a>
+    <a href="https://github.com/wyliebutler/open-songbook/releases"><img src="https://img.shields.io/github/v/release/wyliebutler/open-songbook?color=fbbf24&amp;label=release" alt="Latest Release" /></a>
+    <a href="https://github.com/wyliebutler/open-songbook/pkgs/container/open-songbook"><img src="https://img.shields.io/badge/ghcr.io-amd64%20%7C%20arm64-2496ed?logo=docker&amp;logoColor=white" alt="GHCR Multi-Arch Docker" /></a>
+    <img src="https://img.shields.io/badge/node-%3E%3D22.5.0%20%7C%2024%20LTS-339933?logo=nodedotjs&amp;logoColor=white" alt="Node >= 22.5" />
     <img src="https://img.shields.io/badge/npm%20dependencies-0-f59e0b" alt="Zero npm dependencies" />
-    <img src="https://img.shields.io/badge/database-SQLite%20WAL%20%2B%20IndexedDB-0284c7?logo=sqlite&logoColor=white" alt="SQLite WAL + IndexedDB" />
+    <img src="https://img.shields.io/badge/database-SQLite%20WAL%20%2B%20IndexedDB-0284c7?logo=sqlite&amp;logoColor=white" alt="SQLite WAL + IndexedDB" />
     <img src="https://img.shields.io/badge/PWA-100%25%20Offline%20Stage%20Ready-10b981" alt="Offline-First PWA" />
-    <img src="https://img.shields.io/badge/docker-hardened%20alpine-2496ed?logo=docker&logoColor=white" alt="Docker Ready" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-94a3b8" alt="MIT License" /></a>
   </p>
 </div>
@@ -186,31 +188,14 @@ flowchart LR
 
 ## Quick Start (Docker Compose — Recommended)
 
-### 1. Clone & Start
+### Option A: Instant Deploy via Pre-Built Multi-Arch Image (`amd64` & `arm64`)
 
-```bash
-git clone https://github.com/wyliebutler/open-songbook.git
-cd open-songbook
-docker compose up -d --build
-```
-
-### 2. Complete First-Run Setup
-
-1. Open **`http://localhost:3000`** in your browser.
-2. Fill in **Welcome — Set Up Your Songbook** (Band/Songbook Name, Admin Name, Username, and Password) and click **`Launch My Songbook →`**.
-3. Open **`Account & Band Users`** (top-right button) to add your bandmates — you can either set an initial password for them or leave their password blank so they choose their own password/PIN on first sign-in.
-
-### Included Hardened `docker-compose.yml`
-
-The included [docker-compose.yml](./docker-compose.yml) runs as non-root `node` on `node:24-alpine` with a read-only root filesystem, `no-new-privileges`, `tmpfs` `/tmp` for ephemeral OCR jobs, bounded memory/PIDs, and a built-in `/healthz` check:
+Paste this standalone `docker-compose.yml` into **Portainer, Dockge, a Raspberry Pi, NAS, or any Linux host** (no `git clone` required) and run `docker compose up -d`:
 
 ```yaml
 services:
   open-songbook:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: open-songbook:latest
+    image: ghcr.io/wyliebutler/open-songbook:latest
     container_name: open-songbook
     restart: unless-stopped
     ports:
@@ -231,6 +216,22 @@ services:
     volumes:
       - ./data:/app/data
 ```
+
+### Option B: Clone & Build Locally from Source
+
+```bash
+git clone https://github.com/wyliebutler/open-songbook.git
+cd open-songbook
+docker compose up -d --build
+```
+
+### Complete 60-Second First-Run Setup
+
+1. Open **`http://localhost:3000`** in your browser.
+2. Fill in **Welcome — Set Up Your Songbook** (Band/Songbook Name, Admin Name, Username, and Password) and click **`Launch My Songbook →`**.
+3. Open **`Account & Band Users`** (top-right button) to add your bandmates — you can either set an initial password for them or leave their password blank so they choose their own password/PIN on first sign-in.
+
+> **Security Hardening Built In:** The [docker-compose.yml](./docker-compose.yml) stack runs as non-root `node` on `node:24-alpine` with a read-only root filesystem, `no-new-privileges`, `tmpfs` `/tmp` for ephemeral OCR jobs, bounded memory/PIDs, and an automatic `/healthz` check.
 
 ---
 

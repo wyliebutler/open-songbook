@@ -1,0 +1,22 @@
+name: Bug Report
+description: Report a bug with chord parsing, transposition, PDF/web import, offline sync, or Docker setup
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce (or Sample Chord Snippet)
+      description: Share steps or a non-copyrighted chord/markup snippet that triggers the issue.
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "e.g. Docker v1.22.6 on Raspberry Pi / Debian + iPad Safari PWA"

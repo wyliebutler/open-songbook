@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Self-Hosting Help & Band Workflow Discussions
+    url: https://github.com/wyliebutler/open-songbook/discussions
+    about: Ask questions about reverse proxies, tablet PWA setup, Bluetooth foot pedals, or share band workflows.

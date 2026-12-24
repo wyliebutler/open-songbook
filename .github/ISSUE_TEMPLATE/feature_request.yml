@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an improvement for stage mode, foot pedals, setlists, Songwriter Studio, or importers
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Musical / Stage Use Case
+      description: What rehearsal, songwriting, or live gig problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this look or behave on phones, tablets, or desktop?
