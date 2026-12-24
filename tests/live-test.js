@@ -262,7 +262,7 @@ async function run() {
   await test('GET /healthz, First-Run Setup (when empty), and /api/auth/me confirm Admin & zero password_hash leaks', async () => {
     let r = await api('/healthz');
     assert.equal(r.status, 200);
-    assert.equal(r.json.appVersion, '1.22.4', 'Expected appVersion 1.22.4 handshake in /healthz');
+    assert.equal(r.json.appVersion, '1.22.5', 'Expected appVersion 1.22.5 handshake in /healthz');
 
     if (r.json.needsSetup) {
       const setupRes = await api('/api/setup', {
@@ -358,8 +358,9 @@ async function run() {
     assert.ok(css.includes('body.gig-mode'), 'Missing Gig Mode stylesheet rules');
     assert.ok(css.includes('@media (min-width: 640px)'), 'Missing 640px portrait tablet 2-Col media query');
     assert.ok(js.includes('enterGigMode') && js.includes('touchstart') && js.includes('touchend'), 'Missing Gig Mode or touch swipe handlers in app.js');
-    assert.ok(sw.includes('songbook-shell-v36'), 'Service worker cache version not bumped to v36');
+    assert.ok(sw.includes('songbook-shell-v37'), 'Service worker cache version not bumped to v37');
     assert.ok(html.includes('id="btn-end-back-library"') && html.includes('id="btn-gig-back-library"') && html.includes('mobile-menu-btn') && css.includes('nav-back-btn') && css.includes('body.song-open') && css.includes('.icon-btn.mobile-menu-btn') && css.includes('width: 48px'), 'Missing sky-blue back buttons or enlarged gold mobile lists menu button');
+    assert.ok(html.includes('id="ug-peek-view"') && html.includes('id="ug-peek-versions"') && js.includes('openCatalogPeek') && css.includes('.ug-ver-pill'), 'Missing Peek chart preview overlay or 1-tap version switcher UI');
     assert.ok(js.includes('getOrCreateLibraryCardEl') && js.includes('syncSidebarActiveFilter') && js.includes('songsByMemberId') && js.includes('appendNextLibraryPage') && js.includes('sidebarJustClosedUntil'), 'Missing demand-paged list windowing, cached DOM card reuse, fast sidebar highlight, or post-drawer double-tap shield');
     assert.ok(html.includes('id="btn-stage-more"') && html.includes('id="stage-char-ruler"') && html.includes('id="btn-save-song-copy"') && html.includes('id="import-shared-dup-row"'), 'Missing collapsible phone stage toolbar, word-wrap ruler, Save as Copy button, or shared duplicate selector');
     assert.ok(js.includes('wrapChordLyricPair') && js.includes('ensureBackSentinel') && js.includes('getEffectivePlayedKey'), 'Missing word-locked chord wrapping, Android Back popstate guard, or transposed musical key sort');
@@ -637,6 +638,7 @@ async function run() {
     const r6 = await api('/api/bootstrap');
     const r7 = await api('/api/songs');
     const r8 = await api('/api/setlists');
+    const r9 = await api('/api/catalog/preview?url=https%3A%2F%2Fwww.chordie.com%2Fsource-songs%2F2034091%2F');
     const rob = await api('/robots.txt');
     assert.equal(r1.status, 401);
     assert.equal(r2.status, 401);
@@ -646,6 +648,7 @@ async function run() {
     assert.equal(r6.status, 401);
     assert.equal(r7.status, 401);
     assert.equal(r8.status, 401);
+    assert.equal(r9.status, 401);
     assert.equal(rob.status, 200);
     assert.match(rob.text, /Disallow:\s*\/(?:\r?\n|$)/);
     assert.match(rob.headers.get('x-robots-tag') || '', /noindex/);
@@ -673,7 +676,20 @@ async function run() {
       assert.ok(hasUg, 'Expected Ultimate Guitar results in unified search');
       assert.ok(chordieHit, 'Expected Chordie.com results in unified search');
 
-      // Import a real Chordie chart end-to-end via /api/songs/bulk-import and immediately clean it up
+      // Read-only Peek (/api/catalog/preview) returns clean chart with 0 DB writes, and caches for 0ms subsequent import!
+      const countBeforePeek = (await api('/healthz')).json.songs;
+      const peek1 = await api(`/api/catalog/preview?url=${encodeURIComponent(chordieHit.tab_url)}`, { token: ADMIN_TOKEN });
+      assert.equal(peek1.status, 200);
+      assert.equal(peek1.json.ok, true);
+      assert.ok(peek1.json.song && peek1.json.song.content.length > 50, 'Expected full cleaned preview chart');
+      const countAfterPeek = (await api('/healthz')).json.songs;
+      assert.equal(countAfterPeek, countBeforePeek, 'Read-only preview must not insert anything into SQLite');
+
+      const peek2 = await api(`/api/catalog/preview?url=${encodeURIComponent(chordieHit.tab_url)}`, { token: ADMIN_TOKEN });
+      assert.equal(peek2.status, 200);
+      assert.equal(peek2.json.fromCache, true, 'Expected second preview of same URL to hit bounded in-memory cache');
+
+      // Import a real Chordie chart end-to-end via /api/songs/bulk-import (served instantly from preview cache!) and clean it up
       const impRes = await api('/api/songs/bulk-import', {
         method: 'POST',
         token: ADMIN_TOKEN,
@@ -684,6 +700,7 @@ async function run() {
       });
       assert.equal(impRes.status, 200);
       assert.equal(impRes.json.created, 1);
+      assert.equal(impRes.json.fetchedFromUG, 0, 'Expected import after Peek to reuse preview cache with 0 extra network hits');
       const importedChordie = impRes.json.importedSongs[0];
       assert.ok(importedChordie && importedChordie.content.length > 50, 'Expected full Chordie song content');
 

@@ -22,7 +22,7 @@ const APP_BRAND = {
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const APP_VERSION = '1.22.4';
+const APP_VERSION = '1.22.5';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -998,18 +998,25 @@ async function searchUltimateGuitar(queryStr) {
 
   valid.sort((a, b) => scoreItem(b) - scoreItem(a));
 
-  const results = valid.slice(0, 500).map(r => ({
-    source: 'ug',
-    title: ChordEngine.decodeHtmlEntities(String(r.song_name || 'Untitled')).trim(),
-    artist: ChordEngine.decodeHtmlEntities(String(r.artist_name || matchedArtistName || '')).trim(),
-    type: r._cleanType === 'Tab' ? 'Tabs' : r._cleanType,
-    version: Number(r.version || 1),
-    rating: Math.round((Number(r.rating) || 0) * 10) / 10,
-    votes: Number(r.votes || 0),
-    chords_preview: [],
-    host_label: 'Ultimate Guitar',
-    tab_url: String(r.tab_url).trim()
-  }));
+  const results = valid.slice(0, 500).map(r => {
+    const rawTonality = ChordEngine.decodeHtmlEntities(String(r.tonality_name || r.recording?.tonality_name || '')).trim();
+    const tonality = /^[A-G](?:#|b)?m?$/.test(rawTonality) ? rawTonality : '';
+    const difficulty = String(r.difficulty || r.ug_difficulty || '').trim();
+    return {
+      source: 'ug',
+      title: ChordEngine.decodeHtmlEntities(String(r.song_name || 'Untitled')).trim(),
+      artist: ChordEngine.decodeHtmlEntities(String(r.artist_name || matchedArtistName || '')).trim(),
+      type: r._cleanType === 'Tab' ? 'Tabs' : r._cleanType,
+      version: Number(r.version || 1),
+      rating: Math.round((Number(r.rating) || 0) * 10) / 10,
+      votes: Number(r.votes || 0),
+      tonality,
+      difficulty,
+      chords_preview: [],
+      host_label: 'Ultimate Guitar',
+      tab_url: String(r.tab_url).trim()
+    };
+  });
 
   return { matchedArtist: matchedArtistName, results };
 }
@@ -1255,6 +1262,57 @@ async function fetchFullSongFromRemoteUrl(tabUrl) {
     return fetchFullSongFromChordieUrl(tabUrl);
   }
   return fetchFullSongFromUgUrl(tabUrl);
+}
+
+// Bounded in-memory LRU cache for Peek / Preview (max 40 charts, 20-min TTL, <0.5 MB RAM; makes subsequent + Add 0ms!)
+const CATALOG_PREVIEW_CACHE = new Map();
+const CATALOG_PREVIEW_MAX = 40;
+const CATALOG_PREVIEW_TTL_MS = 20 * 60 * 1000;
+
+async function getCachedOrFetchRemoteSong(rawUrl) {
+  const cleanUrl = ChordEngine.stripTransientTransposeFromUrl(String(rawUrl || '').trim());
+  if (!cleanUrl || (!isAllowedUgTabUrl(cleanUrl) && !isAllowedChordieUrl(cleanUrl))) {
+    return { song: null, reason: 'Unsupported URL — use an Ultimate Guitar or Chordie.com song link', fromCache: false };
+  }
+  const now = Date.now();
+  const cached = CATALOG_PREVIEW_CACHE.get(cleanUrl);
+  if (cached && (now - cached.cachedAt) <= CATALOG_PREVIEW_TTL_MS) {
+    CATALOG_PREVIEW_CACHE.delete(cleanUrl);
+    CATALOG_PREVIEW_CACHE.set(cleanUrl, { song: cached.song, cachedAt: now });
+    return { song: { ...cached.song }, reason: null, fromCache: true };
+  }
+  if (cached) CATALOG_PREVIEW_CACHE.delete(cleanUrl);
+
+  const { song, reason } = await fetchFullSongFromRemoteUrl(cleanUrl);
+  if (!song || !song.content) {
+    return { song: null, reason: reason || 'Could not extract chord chart', fromCache: false };
+  }
+
+  const title = String(song.title || 'Untitled').trim();
+  const artist = String(song.artist || '').trim();
+  const cleanedContent = typeof ChordEngine.cleanStageChart === 'function'
+    ? ChordEngine.cleanStageChart(song.content, { title, artist })
+    : song.content;
+  const capo = Number(song.capo || 0);
+  const originalKey = song.original_key || ChordEngine.detectPlayedKey(cleanedContent, '', capo) || '';
+
+  const normalizedSong = {
+    ...song,
+    title,
+    artist,
+    capo,
+    original_key: originalKey,
+    content: cleanedContent,
+    source_url: cleanUrl
+  };
+
+  while (CATALOG_PREVIEW_CACHE.size >= CATALOG_PREVIEW_MAX) {
+    const oldestKey = CATALOG_PREVIEW_CACHE.keys().next().value;
+    if (!oldestKey) break;
+    CATALOG_PREVIEW_CACHE.delete(oldestKey);
+  }
+  CATALOG_PREVIEW_CACHE.set(cleanUrl, { song: normalizedSong, cachedAt: now });
+  return { song: { ...normalizedSong }, reason: null, fromCache: false };
 }
 
 async function fetchFullSongFromUgUrl(tabUrl) {
@@ -2277,6 +2335,57 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, { matchedArtist, source, results });
     }
 
+    // Read-Only Chart Peek / Preview (/api/catalog/preview?url=...) — 0 DB writes, bounded LRU RAM cache
+    if (pathname === '/api/catalog/preview' && method === 'GET') {
+      const actor = requireAuth(req, res);
+      if (!actor) return;
+      const rawUrl = String(url.searchParams.get('url') || '').trim();
+      if (!rawUrl) {
+        return sendJson(req, res, 400, { error: 'Song URL is required for preview' });
+      }
+      const urlTranspose = ChordEngine.extractTransposeFromUrl(rawUrl);
+      const cleanUrl = ChordEngine.stripTransientTransposeFromUrl(rawUrl);
+
+      const vis = getVisibilityContext(actor);
+      const existingRow = cleanUrl ? STMTS.getSongByUrl.get(cleanUrl) : null;
+      const visibleExisting = (existingRow && !existingRow.deleted && vis.canSeeSong(formatSongRow(existingRow)))
+        ? formatSongRow(existingRow)
+        : null;
+
+      let previewSong = visibleExisting;
+      let fromCache = Boolean(visibleExisting);
+      if (!previewSong) {
+        const fetched = await getCachedOrFetchRemoteSong(cleanUrl);
+        if (!fetched.song) {
+          return sendJson(req, res, 422, { ok: false, error: fetched.reason || 'Could not preview that chart version' });
+        }
+        previewSong = fetched.song;
+        fromCache = fetched.fromCache;
+      }
+
+      const inMyCollection = visibleExisting
+        ? Boolean(db.prepare('SELECT in_collection FROM member_songs WHERE member_id = ? AND song_id = ?').get(actor.id, visibleExisting.id)?.in_collection)
+        : false;
+
+      return sendJson(req, res, 200, {
+        ok: true,
+        fromCache,
+        existing_song_id: visibleExisting ? visibleExisting.id : null,
+        in_my_collection: inMyCollection,
+        suggested_transpose: urlTranspose || ChordEngine.normalizeTransposeSteps(previewSong.transpose || 0),
+        song: {
+          title: previewSong.title || 'Untitled',
+          artist: previewSong.artist || '',
+          original_key: previewSong.original_key || '',
+          capo: Number(previewSong.capo || 0),
+          content: previewSong.content || '',
+          source_url: cleanUrl,
+          source: isAllowedChordieUrl(cleanUrl) ? 'chordie' : 'ug',
+          tags: Array.isArray(previewSong.tags) ? previewSong.tags : []
+        }
+      });
+    }
+
     // In-Memory PDF Chord Sheet Import (parses text or outlined/scanned PDF -> saves lightweight song -> discards PDF bytes so 0 PDF files ever touch disk!)
     if (pathname === '/api/songs/import-pdf' && method === 'POST') {
       const actor = requireAuth(req, res);
@@ -2397,10 +2506,11 @@ const server = http.createServer(async (req, res) => {
 
         const hasRealContent = Boolean(item.content && String(item.content).trim() && !String(item.content).startsWith('[Notes]\nImported metadata'));
         if (!hasRealContent && srcUrl) {
-          if (fetchedFromUG > 0) {
+          const isCachedInPreview = CATALOG_PREVIEW_CACHE.has(srcUrl);
+          if (fetchedFromUG > 0 && !isCachedInPreview) {
             await sleep(420 + Math.floor(Math.random() * 220));
           }
-          const { song: hydrated, reason } = await fetchFullSongFromRemoteUrl(srcUrl);
+          const { song: hydrated, reason, fromCache } = await getCachedOrFetchRemoteSong(srcUrl);
           if (hydrated && hydrated.content) {
             if (!itemTranspose && hydrated.transpose) {
               itemTranspose = ChordEngine.normalizeTransposeSteps(hydrated.transpose);
@@ -2415,7 +2525,7 @@ const server = http.createServer(async (req, res) => {
               source_url: srcUrl,
               tags: (Array.isArray(hydrated.tags) && hydrated.tags.length) ? hydrated.tags : item.tags
             };
-            fetchedFromUG++;
+            if (!fromCache) fetchedFromUG++;
           } else {
             skipped++;
             const fallbackLabel = ChordEngine.isUgPersonalTabUrl(srcUrl)

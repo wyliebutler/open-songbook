@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-  <link rel="stylesheet" href="/css/styles.css?v=1.22.4" />
+  <link rel="stylesheet" href="/css/styles.css?v=1.22.5" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -29,7 +29,7 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <span class="brand-title" id="brand-title-text">OPEN</span>
-              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.22.4</span>
+              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.22.5</span>
             </div>
             <span class="brand-sub" id="brand-sub-text">SONGBOOK</span>
           </div>
@@ -459,28 +459,54 @@ Rolling down the highway at the break of day..."></textarea>
 
         <!-- TAB 1 (DEFAULT & EASIEST): Unified Ultimate Guitar + Chordie.com Search -->
         <div id="import-pane-search" class="import-pane">
-          <div class="catalog-source-row">
-            <span class="catalog-source-label">Search Catalog:</span>
-            <div id="catalog-source-pills" class="catalog-source-pills">
-              <button type="button" class="source-filter-pill active" data-search-source="both">All (UG + Chordie)</button>
-              <button type="button" class="source-filter-pill" data-search-source="ug">Ultimate Guitar</button>
-              <button type="button" class="source-filter-pill" data-search-source="chordie">Chordie.com</button>
+          <div id="ug-search-list-wrap">
+            <div class="catalog-source-row">
+              <span class="catalog-source-label">Search Catalog:</span>
+              <div id="catalog-source-pills" class="catalog-source-pills">
+                <button type="button" class="source-filter-pill active" data-search-source="both">All (UG + Chordie)</button>
+                <button type="button" class="source-filter-pill" data-search-source="ug">Ultimate Guitar</button>
+                <button type="button" class="source-filter-pill" data-search-source="chordie">Chordie.com</button>
+              </div>
+            </div>
+            <form id="form-ug-search" class="ug-search-bar">
+              <input type="search" id="ug-search-input" placeholder="Song or Artist — e.g. Don Williams, Peaceful Easy Feeling, Lodi..." autocomplete="off" />
+              <button type="submit" id="btn-ug-search-go" class="pill-btn primary">Search</button>
+            </form>
+            <div id="ug-results-toolbar" class="ug-results-toolbar hidden">
+              <input type="search" id="ug-results-filter" class="ug-results-filter" placeholder="Filter within results..." autocomplete="off" />
+              <div class="ug-results-toggles">
+                <span id="ug-results-summary" class="ug-results-summary"></span>
+                <button type="button" id="btn-ug-sort" class="pill-btn" style="height:32px;font-size:12px">Sort: Popular</button>
+                <button type="button" id="btn-ug-group" class="pill-btn accent-outline" style="height:32px;font-size:12px">1 Best / Song</button>
+              </div>
+            </div>
+            <div id="ug-search-results" class="ug-search-results">
+              <div class="ug-search-placeholder">Search <strong>Ultimate Guitar</strong> and <strong>Chordie.com</strong> at the same time — tap <strong>👁 Peek</strong> to preview &amp; compare versions or <strong>+ Add</strong>!</div>
             </div>
           </div>
-          <form id="form-ug-search" class="ug-search-bar">
-            <input type="search" id="ug-search-input" placeholder="Song or Artist — e.g. Don Williams, Peaceful Easy Feeling, Lodi..." autocomplete="off" />
-            <button type="submit" id="btn-ug-search-go" class="pill-btn primary">Search</button>
-          </form>
-          <div id="ug-results-toolbar" class="ug-results-toolbar hidden">
-            <input type="search" id="ug-results-filter" class="ug-results-filter" placeholder="Filter within results..." autocomplete="off" />
-            <div class="ug-results-toggles">
-              <span id="ug-results-summary" class="ug-results-summary"></span>
-              <button type="button" id="btn-ug-sort" class="pill-btn" style="height:32px;font-size:12px">Sort: Popular</button>
-              <button type="button" id="btn-ug-group" class="pill-btn accent-outline" style="height:32px;font-size:12px">1 Best / Song</button>
+
+          <!-- Read-Only Chart Peek & 1-Tap Multi-Version Switcher -->
+          <div id="ug-peek-view" class="ug-peek-view hidden">
+            <div class="ug-peek-topbar">
+              <button type="button" id="btn-peek-back" class="pill-btn nav-back-btn" style="height:36px;padding:0 13px;font-size:13px">
+                ← Results
+              </button>
+              <div class="ug-peek-topbar-right">
+                <div class="control-cluster" title="Test transposing this version (carried over if you import!)">
+                  <span class="cluster-label">Key</span>
+                  <button type="button" id="btn-peek-trans-down" class="cluster-btn" aria-label="Transpose preview down">−</button>
+                  <span id="label-peek-transpose" class="cluster-val">0</span>
+                  <button type="button" id="btn-peek-trans-up" class="cluster-btn" aria-label="Transpose preview up">+</button>
+                </div>
+                <button type="button" id="btn-peek-import" class="pill-btn primary">
+                  + Add This Version
+                </button>
+              </div>
             </div>
-          </div>
-          <div id="ug-search-results" class="ug-search-results">
-            <div class="ug-search-placeholder">Search <strong>Ultimate Guitar</strong> and <strong>Chordie.com</strong> at the same time — type any Song Title or Artist Name above and tap <strong>+ Add to My Songs</strong>!</div>
+
+            <div id="ug-peek-versions" class="ug-peek-versions hidden"></div>
+            <div id="ug-peek-meta" class="ug-peek-meta"></div>
+            <div id="ug-peek-sheet" class="ug-peek-sheet song-sheet"></div>
           </div>
         </div>
 
@@ -525,7 +551,10 @@ Rolling down the highway at the break of day..."></textarea>
           <textarea id="ug-urls-input" rows="6" class="mono-textarea" style="width:100%;margin-top:12px;padding:12px 14px;border-radius:11px;border:1.5px solid var(--border);background:var(--bg-input);color:var(--text-main)" placeholder="https://tabs.ultimate-guitar.com/tab/...&#10;https://tabs.ultimate-guitar.com/user/tab/view?h=...&#10;https://www.chordie.com/source-songs/..."></textarea>
           <div style="margin-top:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
             <button type="button" id="btn-paste-ug-clipboard" class="pill-btn">📋 Paste Clipboard</button>
-            <button type="button" id="btn-import-ug-urls" class="pill-btn primary">Import into My Songs</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" id="btn-peek-ug-url" class="pill-btn accent-outline" title="Preview the pasted song link before importing">👁 Peek Link</button>
+              <button type="button" id="btn-import-ug-urls" class="pill-btn primary">Import into My Songs</button>
+            </div>
           </div>
         </div>
 
@@ -942,11 +971,11 @@ Rolling down the highway at the break of day..."></textarea>
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/js/brand-config.js?v=1.22.4"></script>
-  <script src="/js/chord-engine.js?v=1.22.4"></script>
-  <script src="/js/pdf-song-parser.js?v=1.22.4"></script>
-  <script src="/js/offline-db.js?v=1.22.4"></script>
-  <script src="/js/songwriter-editor.js?v=1.22.4"></script>
-  <script src="/js/app.js?v=1.22.4"></script>
+  <script src="/js/brand-config.js?v=1.22.5"></script>
+  <script src="/js/chord-engine.js?v=1.22.5"></script>
+  <script src="/js/pdf-song-parser.js?v=1.22.5"></script>
+  <script src="/js/offline-db.js?v=1.22.5"></script>
+  <script src="/js/songwriter-editor.js?v=1.22.5"></script>
+  <script src="/js/app.js?v=1.22.5"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.22.4';
+  const CLIENT_APP_VERSION = '1.22.5';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -144,8 +144,18 @@
     ugLoadedSource: 'both',
     ugGroupBestPerSong: true,
     ugSortAlpha: false,
-    ugSubFilter: ''
+    ugSubFilter: '',
+    ugPeekOpen: false,
+    ugPeekUrl: '',
+    ugPeekTranspose: 0,
+    ugPeekVersions: [],
+    ugPeekData: null,
+    ugPeekScrollSaved: 0,
+    ugPeekReqSeq: 0
   };
+
+  // Bounded client-side preview cache (cleared automatically whenever Import modal closes -> 0 long-term RAM)
+  const peekClientCache = new Map();
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -1887,6 +1897,16 @@
 
   function closeModal(id) {
     $(id).classList.add('hidden');
+    if (id === 'modal-ug-import') {
+      peekClientCache.clear();
+      hideChordPopover();
+      if (state.ugPeekOpen) {
+        state.ugPeekOpen = false;
+        state.ugPeekData = null;
+        $('ug-peek-view')?.classList.add('hidden');
+        $('ug-search-list-wrap')?.classList.remove('hidden');
+      }
+    }
   }
 
   function openSongEditor(songId = null) {
@@ -3594,10 +3614,24 @@
       await deleteSong(id);
     });
 
-    // Import Modal tabs, 1-Tap UG Search, Clipboard Paste & Dropzone
+    // Import Modal tabs, 1-Tap UG Search, Chart Peek & Multi-Version Switcher, Clipboard Paste & Dropzone
+    function closeCatalogPeek() {
+      if (!state.ugPeekOpen) return;
+      state.ugPeekOpen = false;
+      state.ugPeekReqSeq++;
+      hideChordPopover();
+      $('ug-peek-view')?.classList.add('hidden');
+      $('ug-search-list-wrap')?.classList.remove('hidden');
+      const resEl = $('ug-search-results');
+      if (resEl) resEl.scrollTop = state.ugPeekScrollSaved || 0;
+    }
+
     document.querySelectorAll('[data-import-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
         const tab = btn.getAttribute('data-import-tab');
+        if (tab !== 'search' && state.ugPeekOpen) {
+          closeCatalogPeek();
+        }
         document.querySelectorAll('[data-import-tab]').forEach(b => b.classList.toggle('active', b === btn));
         $('import-pane-search')?.classList.toggle('hidden', tab !== 'search');
         $('import-pane-pdfs')?.classList.toggle('hidden', tab !== 'pdfs');
@@ -3698,14 +3732,18 @@
           ? `<span style="color:var(--text-dim)">${escapeHtml(r.host_label)}</span>`
           : '';
         const ver = r.version > 1 ? `ver ${r.version}` : '';
+        const keyPill = r.tonality ? `<span class="ug-key-pill">Key ${escapeHtml(r.tonality)}</span>` : '';
+        const diffNote = r.difficulty ? `<span style="color:var(--text-dim);text-transform:capitalize">${escapeHtml(r.difficulty)}</span>` : '';
         const alreadyMine = Boolean(r.in_my_collection && r.existing_song_id);
         const inBandCatalog = Boolean(!alreadyMine && r.existing_song_id);
         const haveDiffVersion = Boolean(!alreadyMine && !inBandCatalog && r.same_title_in_mine);
+        const peekLabel = r._altCount > 0 ? `👁 Peek (${r._altCount + 1})` : '👁 Peek';
+        const peekBtn = `<button type="button" class="pill-btn ug-peek-btn" data-peek-ug="${escapeHtml(r.tab_url)}" title="Preview chords &amp; compare versions before importing">${peekLabel}</button>`;
         const actionBtn = alreadyMine
-          ? `<button type="button" class="pill-btn accent-outline" data-open-imported="${escapeHtml(r.existing_song_id)}">✓ In My Songs (Open)</button>`
-          : `<button type="button" class="pill-btn primary" data-import-ug-one="${escapeHtml(r.tab_url)}">${inBandCatalog ? '+ Add (In Band)' : '+ Add to My Songs'}</button>`;
+          ? `<button type="button" class="pill-btn accent-outline" data-open-imported="${escapeHtml(r.existing_song_id)}">✓ Open</button>`
+          : `<button type="button" class="pill-btn primary" data-import-ug-one="${escapeHtml(r.tab_url)}">${inBandCatalog ? '+ Add (Band)' : '+ Add'}</button>`;
         const altBadge = r._altCount > 0
-          ? `<button type="button" class="ug-alt-btn" data-show-song-versions="${escapeHtml(r.title)}" title="Compare all ${r._altCount + 1} UG & Chordie versions of this song">+${r._altCount} more ver</button>`
+          ? `<button type="button" class="ug-alt-btn" data-show-song-versions="${escapeHtml(r.title)}" title="Expand all ${r._altCount + 1} UG &amp; Chordie versions in results list">+${r._altCount} more ver</button>`
           : '';
         const chordsStrip = (Array.isArray(r.chords_preview) && r.chords_preview.length > 0)
           ? `<div class="chord-preview-strip"><span>Chords:</span>${r.chords_preview.map(ch => `<span class="chord-preview-chip">${escapeHtml(ch)}</span>`).join('')}</div>`
@@ -3722,14 +3760,16 @@
                 ${srcBadge}
                 <span><strong>${escapeHtml(r.artist || 'Unknown Artist')}</strong></span>
                 <span class="ug-type-pill">${escapeHtml(r.type)}</span>
+                ${keyPill}
                 ${stars ? `<span class="ug-rating-pill">${escapeHtml(stars)}</span>` : ''}
                 ${votes ? `<span>${escapeHtml(votes)}</span>` : ''}
+                ${diffNote}
                 ${hostNote}
                 ${altBadge}
               </div>
               ${chordsStrip}
             </div>
-            <div style="flex-shrink:0">${actionBtn}</div>
+            <div class="ug-result-actions">${peekBtn}${actionBtn}</div>
           </div>
         `;
       }).join('');
@@ -3768,9 +3808,355 @@
       renderUgSearchResults();
     });
 
+    // Gather all sibling UG + Chordie versions of the target song for 1-tap switching inside Peek
+    function collectSiblingVersionsForUrl(tabUrl, fallbackMeta = null) {
+      const all = state.ugRawResults || [];
+      const clicked = all.find(r => r.tab_url === tabUrl) || fallbackMeta;
+      if (!clicked || !clicked.title) {
+        return clicked ? [clicked] : [{ tab_url: tabUrl, title: 'Preview', artist: '', source: tabUrl.includes('chordie.com') ? 'chordie' : 'ug', type: 'Chords', version: 1 }];
+      }
+      const targetTitle = normUgKey(clicked.title);
+      const targetArtist = normUgKey(clicked.artist);
+      const siblings = all.filter(r => {
+        if (normUgKey(r.title) !== targetTitle) return false;
+        if (!targetArtist || !normUgKey(r.artist)) return true;
+        return normUgKey(r.artist) === targetArtist;
+      });
+      if (!siblings.some(r => r.tab_url === tabUrl)) {
+        siblings.unshift(clicked);
+      }
+      return siblings.slice(0, 14);
+    }
+
+    function renderPeekVersionPills() {
+      const wrap = $('ug-peek-versions');
+      if (!wrap) return;
+      const versions = state.ugPeekVersions || [];
+      if (versions.length <= 1) {
+        wrap.classList.add('hidden');
+        wrap.innerHTML = '';
+        return;
+      }
+      wrap.classList.remove('hidden');
+
+      let chordieCounter = 0;
+      const pillsHtml = versions.map((v, idx) => {
+        const isActive = v.tab_url === state.ugPeekUrl;
+        const isCh = v.source === 'chordie';
+        let label;
+        if (isCh) {
+          chordieCounter++;
+          label = `Chordie${versions.filter(x => x.source === 'chordie').length > 1 ? ' v' + chordieCounter : ''}`;
+        } else {
+          const shortType = /^chords$/i.test(v.type || '') ? 'Chords' : (v.type || 'Tab');
+          label = `UG ${shortType} v${v.version || (idx + 1)}`;
+        }
+        const ratingTxt = v.rating ? ` ★${Number(v.rating).toFixed(1)}` : '';
+        const ownedMark = (v.in_my_collection && v.existing_song_id) ? ' ✓' : '';
+        return `<button type="button" class="ug-ver-pill ${isActive ? 'active' : ''}" data-peek-switch-ver="${escapeHtml(v.tab_url)}">${escapeHtml(label + ratingTxt + ownedMark)}</button>`;
+      }).join('');
+
+      wrap.innerHTML = `<span class="ug-peek-ver-label">Versions (${versions.length}):</span>${pillsHtml}`;
+    }
+
+    function renderPeekLoadedChart() {
+      const data = state.ugPeekData;
+      const metaEl = $('ug-peek-meta');
+      const sheetEl = $('ug-peek-sheet');
+      const importBtn = $('btn-peek-import');
+      if (!data || !data.song || !metaEl || !sheetEl) return;
+
+      const song = data.song;
+      const tr = Number(state.ugPeekTranspose || 0);
+      $('label-peek-transpose').textContent = tr > 0 ? `+${tr}` : String(tr);
+
+      // Update action button (either Open existing song in My Songs, or + Add This Version)
+      const matchedRow = (state.ugRawResults || []).find(r => r.tab_url === state.ugPeekUrl);
+      const existingId = matchedRow?.existing_song_id || data.existing_song_id || null;
+      const alreadyMine = Boolean((matchedRow?.in_my_collection || data.in_my_collection) && existingId);
+
+      importBtn.disabled = false;
+      if (alreadyMine) {
+        importBtn.className = 'pill-btn accent-outline';
+        importBtn.textContent = '✓ In My Songs (Open)';
+      } else {
+        importBtn.className = 'pill-btn primary';
+        importBtn.textContent = existingId
+          ? '+ Add (In Band)'
+          : (tr !== 0 ? `+ Add (Key ${tr > 0 ? '+' + tr : tr})` : '+ Add This Version');
+      }
+
+      const parsed = window.ChordEngine.parseSongContent(song.content || '', {
+        transpose: tr,
+        originalKey: song.original_key || ''
+      });
+      const baseKey = song.original_key || parsed.uniqueChords[0] || '';
+      const playedKey = baseKey
+        ? window.ChordEngine.transposeChord(baseKey, tr, parsed.preferFlats)
+        : '';
+      const capo = Number(song.capo || 0);
+      const concertKey = (baseKey && capo > 0)
+        ? window.ChordEngine.computeConcertKey(baseKey, tr, capo, parsed.preferFlats)
+        : '';
+
+      const isChordie = song.source === 'chordie' || String(song.source_url || '').includes('chordie.com');
+      const srcBadge = isChordie
+        ? `<span class="source-badge chordie">CHORDIE</span>`
+        : `<span class="source-badge ug">UG</span>`;
+      const ratingBadge = matchedRow?.rating
+        ? `<span class="ug-rating-pill" style="font-size:12px">★ ${Number(matchedRow.rating).toFixed(1)}${matchedRow.votes ? ` (${Number(matchedRow.votes).toLocaleString()} votes)` : ''}</span>`
+        : '';
+      const keyBadge = playedKey
+        ? `<span class="meta-badge key-badge" style="padding:2px 8px;font-size:11.5px">Key: ${escapeHtml(playedKey)}${capo > 0 ? ` • Capo ${capo} (Concert ${escapeHtml(concertKey)})` : ''}</span>`
+        : (capo > 0 ? `<span class="meta-badge" style="padding:2px 8px;font-size:11.5px">Capo ${capo}</span>` : '');
+
+      const chordsHtml = parsed.uniqueChords.length > 0
+        ? `<div class="chord-preview-strip" style="margin-top:2px"><span>Chords (${parsed.uniqueChords.length}):</span>${parsed.uniqueChords.map(ch => `<button type="button" class="chord-preview-chip" style="border:none;cursor:pointer" data-popup-chord="${escapeHtml(ch)}" title="Tap to view ${escapeHtml(ch)} guitar chord diagram">${escapeHtml(ch)}</button>`).join('')}</div>`
+        : '';
+
+      metaEl.innerHTML = `
+        <div class="ug-peek-title-row">
+          <div>
+            <span class="ug-peek-title">${escapeHtml(song.title || 'Untitled')}</span>
+            ${song.artist ? `<span class="ug-peek-artist">— ${escapeHtml(song.artist)}</span>` : ''}
+          </div>
+          <div class="ug-peek-badges">
+            ${srcBadge}
+            ${keyBadge}
+            ${ratingBadge}
+          </div>
+        </div>
+        ${chordsHtml}
+      `;
+
+      sheetEl.innerHTML = parsed.blocks.map(block => {
+        if (block.type === 'spacer') return `<div class="sheet-spacer"></div>`;
+        if (block.type === 'section') return `<div class="sheet-section">${escapeHtml(block.label)}</div>`;
+        if (block.type === 'tab') return `<pre class="sheet-tab-block">${escapeHtml(block.lines.join('\n'))}</pre>`;
+        if (block.type === 'pair') {
+          return `
+            <div class="sheet-pair">
+              <div class="sheet-chords">${renderChordSegmentsHtml(block.chordSegments)}</div>
+              <div class="sheet-lyric">${escapeHtml(block.lyric)}</div>
+            </div>
+          `;
+        }
+        if (block.type === 'chords') {
+          return `<div class="sheet-pair"><div class="sheet-chords">${renderChordSegmentsHtml(block.chordSegments)}</div></div>`;
+        }
+        return `<div class="sheet-lyric">${escapeHtml(block.text)}</div>`;
+      }).join('');
+    }
+
+    async function openCatalogPeek(rawTabUrl, keepVersionsList = false) {
+      if (!ensureLoggedIn() || !rawTabUrl) return;
+      const cleanUrl = window.ChordEngine.stripTransientTransposeFromUrl(rawTabUrl);
+      const urlTr = window.ChordEngine.extractTransposeFromUrl(rawTabUrl);
+
+      // Ensure Search tab is visible inside Import modal (even if triggered from Tab 3 Paste Link!)
+      const searchTabBtn = document.querySelector('[data-import-tab="search"]');
+      if (searchTabBtn && !searchTabBtn.classList.contains('active')) {
+        searchTabBtn.click();
+      }
+
+      if (!state.ugPeekOpen) {
+        state.ugPeekScrollSaved = $('ug-search-results')?.scrollTop || 0;
+      }
+      state.ugPeekOpen = true;
+      state.ugPeekUrl = cleanUrl;
+      state.ugPeekTranspose = urlTr || 0;
+      if (!keepVersionsList || !state.ugPeekVersions.some(v => v.tab_url === cleanUrl)) {
+        state.ugPeekVersions = collectSiblingVersionsForUrl(cleanUrl);
+      }
+
+      $('ug-search-list-wrap')?.classList.add('hidden');
+      $('ug-peek-view')?.classList.remove('hidden');
+      renderPeekVersionPills();
+
+      const cached = peekClientCache.get(cleanUrl);
+      if (cached) {
+        state.ugPeekData = cached;
+        if (!urlTr && cached.suggested_transpose) {
+          state.ugPeekTranspose = cached.suggested_transpose;
+        }
+        renderPeekLoadedChart();
+        $('ug-peek-sheet').scrollTop = 0;
+        return;
+      }
+
+      const reqId = ++state.ugPeekReqSeq;
+      state.ugPeekData = null;
+      $('label-peek-transpose').textContent = '0';
+      $('btn-peek-import').disabled = true;
+      $('btn-peek-import').textContent = 'Loading...';
+      const clickedMeta = (state.ugRawResults || []).find(r => r.tab_url === cleanUrl);
+      $('ug-peek-meta').innerHTML = `<div style="font-size:13.5px;color:var(--text-muted)">Loading preview for <strong>${escapeHtml(clickedMeta?.title || 'song')}</strong>...</div>`;
+      $('ug-peek-sheet').innerHTML = `<div class="ug-search-placeholder" style="margin:8px 0">Fetching clean chord &amp; lyric sheet...</div>`;
+
+      try {
+        const res = await authFetch(`/api/catalog/preview?url=${encodeURIComponent(rawTabUrl)}`);
+        const data = await res.json();
+        if (reqId !== state.ugPeekReqSeq) return;
+        if (!res.ok || !data.ok || !data.song) {
+          throw new Error(data?.error || `Preview returned HTTP ${res.status}`);
+        }
+        while (peekClientCache.size >= 20) {
+          const oldest = peekClientCache.keys().next().value;
+          if (!oldest) break;
+          peekClientCache.delete(oldest);
+        }
+        peekClientCache.set(cleanUrl, data);
+        state.ugPeekData = data;
+        if (!urlTr && data.suggested_transpose) {
+          state.ugPeekTranspose = data.suggested_transpose;
+        }
+        // If preview came from Tab 3 pasted link and wasn't in search list, enrich pill title
+        if (state.ugPeekVersions.length === 1 && state.ugPeekVersions[0].title === 'Preview') {
+          state.ugPeekVersions[0].title = data.song.title;
+          state.ugPeekVersions[0].artist = data.song.artist;
+        }
+        renderPeekVersionPills();
+        renderPeekLoadedChart();
+        $('ug-peek-sheet').scrollTop = 0;
+      } catch (err) {
+        if (reqId !== state.ugPeekReqSeq) return;
+        $('ug-peek-meta').innerHTML = `<div style="font-size:13.5px;color:var(--danger)">Could not load preview</div>`;
+        $('ug-peek-sheet').innerHTML = `<div class="ug-search-placeholder">${escapeHtml(err.message || 'Could not preview this version — try another version pill above!')}</div>`;
+      }
+    }
+
+    async function importSingleCatalogUrl(tabUrl, transposeOffset = 0) {
+      const lastSync = await window.OfflineDB.getMeta('lastSyncTime', 0);
+      const deltaSince = lastSync > 0 ? Math.max(0, lastSync - 2000) : 0;
+      const bodyPayload = transposeOffset
+        ? {
+            member_id: state.activeMemberId,
+            duplicate_mode: 'collection',
+            since: deltaSince,
+            songs: [{ source_url: tabUrl, transpose: transposeOffset, needs_fetch: true }]
+          }
+        : {
+            member_id: state.activeMemberId,
+            duplicate_mode: 'collection',
+            since: deltaSince,
+            urls: [tabUrl]
+          };
+      const res = await authFetch('/api/songs/bulk-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodyPayload)
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      await window.OfflineDB.applyServerSnapshot(data, !data.isDelta);
+      const local = await window.OfflineDB.loadLocalState();
+      hydrateState(local);
+      const matched = state.songs.find(s => s.source_url === tabUrl)
+        || (Array.isArray(data.importedSongs) && data.importedSongs[0]);
+      if (!matched || !matched.id) {
+        const failReason = data.failedItems?.[0]?.reason;
+        throw new Error(failReason || 'Could not read chord chart from that version');
+      }
+      for (const item of state.ugRawResults) {
+        if (item.tab_url === tabUrl) {
+          item.existing_song_id = matched.id;
+          item.in_my_collection = true;
+        }
+      }
+      const cached = peekClientCache.get(tabUrl);
+      if (cached) {
+        cached.existing_song_id = matched.id;
+        cached.in_my_collection = true;
+      }
+      return matched;
+    }
+
+    $('btn-peek-back')?.addEventListener('click', () => {
+      renderUgSearchResults();
+      closeCatalogPeek();
+    });
+
+    $('ug-peek-versions')?.addEventListener('click', (e) => {
+      const pill = e.target.closest('[data-peek-switch-ver]');
+      if (!pill) return;
+      const nextUrl = pill.getAttribute('data-peek-switch-ver');
+      if (nextUrl && nextUrl !== state.ugPeekUrl) {
+        openCatalogPeek(nextUrl, true);
+      }
+    });
+
+    $('btn-peek-trans-down')?.addEventListener('click', () => {
+      if (!state.ugPeekData) return;
+      let next = (state.ugPeekTranspose || 0) - 1;
+      if (next < -11) next = 0;
+      state.ugPeekTranspose = next;
+      renderPeekLoadedChart();
+    });
+
+    $('btn-peek-trans-up')?.addEventListener('click', () => {
+      if (!state.ugPeekData) return;
+      let next = (state.ugPeekTranspose || 0) + 1;
+      if (next > 11) next = 0;
+      state.ugPeekTranspose = next;
+      renderPeekLoadedChart();
+    });
+
+    $('ug-peek-view')?.addEventListener('click', (e) => {
+      const chordEl = e.target.closest('[data-popup-chord]');
+      if (chordEl) {
+        showChordPopover(chordEl.getAttribute('data-popup-chord'));
+      }
+    });
+
+    $('btn-peek-import')?.addEventListener('click', async () => {
+      if (!state.ugPeekUrl || !state.ugPeekData) return;
+      const matchedRow = (state.ugRawResults || []).find(r => r.tab_url === state.ugPeekUrl);
+      const existingId = matchedRow?.existing_song_id || state.ugPeekData.existing_song_id || null;
+      const alreadyMine = Boolean((matchedRow?.in_my_collection || state.ugPeekData.in_my_collection) && existingId);
+      if (alreadyMine && existingId) {
+        closeModal('modal-ug-import');
+        openSongView(existingId);
+        return;
+      }
+      const btn = $('btn-peek-import');
+      btn.disabled = true;
+      const origTxt = btn.textContent;
+      btn.textContent = 'Adding...';
+      try {
+        const imported = await importSingleCatalogUrl(state.ugPeekUrl, state.ugPeekTranspose || 0);
+        renderPeekVersionPills();
+        renderPeekLoadedChart();
+        showToast(`Added "${imported.title}" to your songs!`, {
+          label: 'Open Song →',
+          duration: 5500,
+          onClick: () => {
+            closeModal('modal-ug-import');
+            openSongView(imported.id);
+          }
+        });
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+        showToast(err.message || 'Failed to import song');
+      }
+    });
+
+    $('btn-peek-ug-url')?.addEventListener('click', () => {
+      const firstUrl = (($('ug-urls-input')?.value || '')
+        .split(/\r?\n|\s+/)
+        .map(u => u.trim())
+        .find(u => /^https?:\/\/[^/]*(?:ultimate-guitar|chordie)\.com\//i.test(u))) || '';
+      if (!firstUrl) {
+        showToast('Paste an Ultimate Guitar or Chordie.com song link first');
+        return;
+      }
+      openCatalogPeek(firstUrl, false);
+    });
+
     $('form-ug-search')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (!ensureLoggedIn()) return;
+      if (state.ugPeekOpen) closeCatalogPeek();
       const q = ($('ug-search-input').value || '').trim();
       if (!q) {
         showToast('Type a song title or artist name first');
@@ -3819,6 +4205,12 @@
     });
 
     $('ug-search-results')?.addEventListener('click', async (e) => {
+      const peekBtn = e.target.closest('[data-peek-ug]');
+      if (peekBtn) {
+        const tabUrl = peekBtn.getAttribute('data-peek-ug');
+        if (tabUrl) openCatalogPeek(tabUrl, false);
+        return;
+      }
       const altBtn = e.target.closest('[data-show-song-versions]');
       if (altBtn) {
         const title = altBtn.getAttribute('data-show-song-versions') || '';
@@ -3843,38 +4235,9 @@
       const origLabel = addBtn.textContent;
       addBtn.textContent = 'Adding...';
       try {
-        const lastSync = await window.OfflineDB.getMeta('lastSyncTime', 0);
-        const deltaSince = lastSync > 0 ? Math.max(0, lastSync - 2000) : 0;
-        const res = await authFetch('/api/songs/bulk-import', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            member_id: state.activeMemberId,
-            duplicate_mode: 'collection',
-            since: deltaSince,
-            urls: [tabUrl]
-          })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        await window.OfflineDB.applyServerSnapshot(data, !data.isDelta);
-        const local = await window.OfflineDB.loadLocalState();
-        hydrateState(local);
-        const matched = state.songs.find(s => s.source_url === tabUrl)
-          || (Array.isArray(data.importedSongs) && data.importedSongs[0]);
-        if (matched && matched.id) {
-          // Keep in-memory search results synced too
-          for (const item of state.ugRawResults) {
-            if (item.tab_url === tabUrl) {
-              item.existing_song_id = matched.id;
-              item.in_my_collection = true;
-            }
-          }
-          addBtn.outerHTML = `<button type="button" class="pill-btn accent-outline" data-open-imported="${escapeHtml(matched.id)}">✓ Added! Open Song</button>`;
-          showToast(`Added "${matched.title}" to your songs!`);
-        } else {
-          throw new Error('Could not read chord chart from that UG version');
-        }
+        const matched = await importSingleCatalogUrl(tabUrl, 0);
+        addBtn.outerHTML = `<button type="button" class="pill-btn accent-outline" data-open-imported="${escapeHtml(matched.id)}">✓ Open</button>`;
+        showToast(`Added "${matched.title}" to your songs!`);
       } catch (err) {
         addBtn.disabled = false;
         addBtn.textContent = origLabel;
@@ -4418,11 +4781,19 @@
     // Works out-of-the-box in ALL standard pedal modes: PageUp/PageDown, Up/Down Arrows, Left/Right Arrows, and Space/Enter!
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        hideChordPopover();
+        if (state.popoverChord) {
+          hideChordPopover();
+          return;
+        }
+        if (state.ugPeekOpen && !$('modal-ug-import')?.classList.contains('hidden')) {
+          renderUgSearchResults();
+          closeCatalogPeek();
+          return;
+        }
         const openModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'))
           .filter(m => (m.id !== 'modal-login' && m.id !== 'modal-setup') || state.authMember);
         if (openModals.length > 0) {
-          openModals.forEach(m => m.classList.add('hidden'));
+          openModals.forEach(m => closeModal(m.id));
         } else if (state.gigMode) {
           exitGigMode();
         }
@@ -4485,11 +4856,17 @@
     // Android / Browser Hardware Back Button + Window Resize / Orientation Re-Wrap
     window.addEventListener('popstate', () => {
       backSentinelArmed = false;
+      if (state.ugPeekOpen && !$('modal-ug-import')?.classList.contains('hidden')) {
+        renderUgSearchResults();
+        closeCatalogPeek();
+        ensureBackSentinel();
+        return;
+      }
       const openModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'))
         .filter(m => m.id !== 'modal-login' && m.id !== 'modal-setup');
       if (openModals.length > 0) {
         hideChordPopover();
-        openModals[openModals.length - 1].classList.add('hidden');
+        closeModal(openModals[openModals.length - 1].id);
       } else if (state.gigMode) {
         exitGigMode();
       } else if (state.currentSongId) {
