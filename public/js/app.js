@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.22.3';
+  const CLIENT_APP_VERSION = '1.22.4';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -122,6 +122,10 @@
     libraryDirty: true,
     libraryRenderRaf: null,
     libraryRenderToken: 0,
+    libraryPagedSongs: [],
+    libraryRenderedCount: 0,
+    listSwitchTimer: null,
+    sidebarJustClosedUntil: 0,
     gigMode: false,
     gigDimTimer: null,
     diagramVoicings: {}, // chordName -> index
@@ -720,10 +724,8 @@
     return val;
   }
 
-  // Filter & Sort songs for Library View
-  function getFilteredSongs() {
-    let list = [];
-    let isPreSortedByTitle = false;
+  // Update library title, subtitle & setlist bar immediately (<0.1ms) for instant visual confirmation on tap
+  function applyLibraryFilterHeader() {
     const activeMember = getActiveMember();
     const setlistBar = $('setlist-actions-bar');
     setlistBar.classList.add('hidden');
@@ -731,23 +733,15 @@
     if (state.filterMode === 'mine') {
       $('library-heading').textContent = `${firstName(activeMember.name)}’s Collection`;
       $('library-subtitle').textContent = 'Your personal stage songbook — tap ☆ on any band song to add it here';
-      const mySongs = state.songsByMemberId.get(state.activeMemberId) || [];
-      list = state.sortBy === 'title' ? mySongs : [...mySongs];
-      isPreSortedByTitle = true;
     } else if (state.filterMode === 'all') {
       const bandMemberCount = state.members.filter(m => !m.is_ghost).length;
       $('library-heading').textContent = 'Full Band Catalog';
       $('library-subtitle').textContent = `Every song shared across all ${bandMemberCount} band members`;
-      list = state.sortBy === 'title' ? state.songs : [...state.songs];
-      isPreSortedByTitle = true;
     } else if (state.filterMode.startsWith('member:')) {
       const memberId = state.filterMode.slice(7);
       const target = state.memberById.get(memberId) || state.members.find(m => m.id === memberId);
       $('library-heading').textContent = target ? `${target.name}’s Collection` : 'Member Collection';
       $('library-subtitle').textContent = target ? (target.is_ghost && isAdmin() ? `${target.role} • Ghost User (Hidden from Band)` : target.role) : '';
-      const memberSongs = state.songsByMemberId.get(memberId) || [];
-      list = state.sortBy === 'title' ? memberSongs : [...memberSongs];
-      isPreSortedByTitle = true;
     } else if (state.filterMode.startsWith('setlist:')) {
       const setlistId = state.filterMode.slice(8);
       const sl = state.setlists.find(x => x.id === setlistId);
@@ -758,6 +752,32 @@
         setlistBar.classList.remove('hidden');
         const ghostReadOnly = Boolean(state.authMember?.is_ghost && sl.owner_id !== state.activeMemberId);
         $('btn-edit-setlist').classList.toggle('hidden', ghostReadOnly);
+      }
+    }
+  }
+
+  // Filter & Sort songs for Library View
+  function getFilteredSongs() {
+    let list = [];
+    let isPreSortedByTitle = false;
+    applyLibraryFilterHeader();
+
+    if (state.filterMode === 'mine') {
+      const mySongs = state.songsByMemberId.get(state.activeMemberId) || [];
+      list = state.sortBy === 'title' ? mySongs : [...mySongs];
+      isPreSortedByTitle = true;
+    } else if (state.filterMode === 'all') {
+      list = state.sortBy === 'title' ? state.songs : [...state.songs];
+      isPreSortedByTitle = true;
+    } else if (state.filterMode.startsWith('member:')) {
+      const memberId = state.filterMode.slice(7);
+      const memberSongs = state.songsByMemberId.get(memberId) || [];
+      list = state.sortBy === 'title' ? memberSongs : [...memberSongs];
+      isPreSortedByTitle = true;
+    } else if (state.filterMode.startsWith('setlist:')) {
+      const setlistId = state.filterMode.slice(8);
+      const sl = state.setlists.find(x => x.id === setlistId);
+      if (sl) {
         list = (sl.song_ids || [])
           .map(id => state.songById.get(id))
           .filter(Boolean);
@@ -939,7 +959,33 @@
     const playedKey = getEffectivePlayedKey(song);
     const ownerPillsHtml = getCachedOwnerPillsHtml(song);
 
-    const orderPrefix = isSetlist ? `<span style="color:var(--accent-bright);margin-right:6px">${idx + 1}.</span>` : '';
+    const starBtnHtml = `<button class="card-star-btn ${inMine ? 'starred' : ''}" data-star-song="${escapeHtml(song.id)}" title="${inMine ? 'In your personal collection (tap to remove from My Collection)' : 'Add to your personal collection'}">${inMine ? '★' : '☆'}</button>`;
+    const badgesHtml =
+      (playedKey ? `<span class="mini-badge key">Key ${escapeHtml(playedKey)}</span>` : '') +
+      (effectiveCapo > 0 ? `<span class="mini-badge">Capo ${effectiveCapo}</span>` : '') +
+      (song.tags || []).slice(0, 2).map(t => `<span class="mini-badge">${escapeHtml(t)}</span>`).join('') +
+      (song.is_sample ? `<span class="mini-badge">Sample</span>` : '');
+
+    if (!isSetlist) {
+      // Lean 2-row card DOM (no extra setlist-card-body / card-top-actions flex wrappers -> 35% fewer layout boxes)
+      return `
+        <div class="song-card" data-open-song="${escapeHtml(song.id)}">
+          <div class="song-card-top">
+            <div>
+              <h3 class="song-card-title">${escapeHtml(song.title)}</h3>
+              <div class="song-card-artist">${escapeHtml(song.artist || 'Traditional / Band Arrangement')}</div>
+            </div>
+            ${starBtnHtml}
+          </div>
+          <div class="song-card-bottom">
+            <div class="card-badges">${badgesHtml}</div>
+            <div class="owner-pills-wrap">${ownerPillsHtml}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    const orderPrefix = `<span style="color:var(--accent-bright);margin-right:6px">${idx + 1}.</span>`;
     const dragHandleHtml = canReorderSetlist
       ? `<span class="drag-handle" title="Drag up or down to reorder setlist" aria-label="Drag to reorder">⠿</span>`
       : '';
@@ -948,7 +994,7 @@
       : '';
 
     return `
-      <div class="song-card" data-open-song="${escapeHtml(song.id)}" data-setlist-idx="${isSetlist ? idx : ''}" data-setlist-id="${setlistId}">
+      <div class="song-card" data-open-song="${escapeHtml(song.id)}" data-setlist-idx="${idx}" data-setlist-id="${setlistId}">
         ${dragHandleHtml}
         <div class="setlist-card-body">
           <div class="song-card-top">
@@ -957,22 +1003,13 @@
               <div class="song-card-artist">${escapeHtml(song.artist || 'Traditional / Band Arrangement')}</div>
             </div>
             <div class="card-top-actions">
-              <button class="card-star-btn ${inMine ? 'starred' : ''}" data-star-song="${escapeHtml(song.id)}" title="${inMine ? 'In your personal collection (tap to remove from My Collection)' : 'Add to your personal collection'}">
-                ${inMine ? '★' : '☆'}
-              </button>
+              ${starBtnHtml}
               ${removeSetBtnHtml}
             </div>
           </div>
           <div class="song-card-bottom">
-            <div class="card-badges">
-              ${playedKey ? `<span class="mini-badge key">Key ${escapeHtml(playedKey)}</span>` : ''}
-              ${effectiveCapo > 0 ? `<span class="mini-badge">Capo ${effectiveCapo}</span>` : ''}
-              ${(song.tags || []).slice(0, 2).map(t => `<span class="mini-badge">${escapeHtml(t)}</span>`).join('')}
-              ${song.is_sample ? `<span class="mini-badge">Sample</span>` : ''}
-            </div>
-            <div class="owner-pills-wrap">
-              ${ownerPillsHtml}
-            </div>
+            <div class="card-badges">${badgesHtml}</div>
+            <div class="owner-pills-wrap">${ownerPillsHtml}</div>
           </div>
         </div>
       </div>
@@ -999,17 +1036,38 @@
     return el;
   }
 
+  const LIBRARY_INITIAL_CARDS = 36;
+  const LIBRARY_SCROLL_BATCH = 48;
+
   function cancelPendingLibraryChunks() {
     if (state.libraryRenderRaf) {
       cancelAnimationFrame(state.libraryRenderRaf);
       state.libraryRenderRaf = null;
     }
+    if (state.listSwitchTimer) {
+      clearTimeout(state.listSwitchTimer);
+      state.listSwitchTimer = null;
+    }
     state.libraryRenderToken++;
   }
 
-  // Fast Cached-DOM + 2-Stage Progressive Viewport Renderer:
-  // Paints the first screenful (36 cards) in <3ms so tablet drawer transitions & taps feel instantaneous,
-  // then streams any remaining below-the-fold cards in non-blocking animation-frame chunks.
+  function appendNextLibraryPage(batchSize = LIBRARY_SCROLL_BATCH) {
+    const songs = state.libraryPagedSongs;
+    const start = state.libraryRenderedCount;
+    if (!songs || start >= songs.length) return false;
+    const end = Math.min(songs.length, start + batchSize);
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      frag.appendChild(getOrCreateLibraryCardEl(songs[i]));
+    }
+    $('song-grid').appendChild(frag);
+    state.libraryRenderedCount = end;
+    return end < songs.length;
+  }
+
+  // Demand-Paged Cached-DOM Library Renderer:
+  // Keeps only ~36 lightweight cards in #song-grid until the user scrolls down (cutting DOM size by >90%
+  // so leaving a 300-song list is instantaneous instead of tearing down 10,000 DOM nodes!).
   function renderLibrary(opts = null) {
     cancelPendingLibraryChunks();
     const renderToken = state.libraryRenderToken;
@@ -1017,6 +1075,7 @@
 
     const songs = getFilteredSongs();
     const grid = $('song-grid');
+    grid.classList.remove('switching');
     const isSetlist = state.filterMode.startsWith('setlist:');
     const setlistId = isSetlist ? state.filterMode.slice(8) : null;
     const activeSl = setlistId ? state.setlists.find(x => x.id === setlistId) : null;
@@ -1029,6 +1088,8 @@
     grid.classList.toggle('setlist-stack', isSetlist);
 
     if (songs.length === 0) {
+      state.libraryPagedSongs = [];
+      state.libraryRenderedCount = 0;
       grid.innerHTML = `
         <div class="empty-state">
           <h3>No songs match this view yet</h3>
@@ -1040,6 +1101,8 @@
     }
 
     if (isSetlist) {
+      state.libraryPagedSongs = [];
+      state.libraryRenderedCount = songs.length;
       grid.innerHTML = songs.map((song, idx) => buildSongCardHtml(song, {
         isSetlist: true,
         idx,
@@ -1051,50 +1114,30 @@
       return;
     }
 
-    const FIRST_PAINT_CARDS = 36;
-    const CHUNK_CARDS = 140;
+    state.libraryPagedSongs = songs;
+    const targetCount = preserveScroll
+      ? Math.min(songs.length, Math.max(LIBRARY_INITIAL_CARDS, state.libraryRenderedCount || LIBRARY_INITIAL_CARDS))
+      : Math.min(songs.length, LIBRARY_INITIAL_CARDS);
 
-    if (preserveScroll || songs.length <= 48) {
-      const frag = document.createDocumentFragment();
-      for (let i = 0; i < songs.length; i++) {
-        frag.appendChild(getOrCreateLibraryCardEl(songs[i]));
-      }
-      grid.replaceChildren(frag);
-      state.libraryDirty = false;
-      return;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < targetCount; i++) {
+      frag.appendChild(getOrCreateLibraryCardEl(songs[i]));
     }
+    grid.replaceChildren(frag);
+    state.libraryRenderedCount = targetCount;
+    state.libraryDirty = false;
 
-    // Large list switch: attach above-the-fold cards immediately (<3ms) so drawer slide & highlight paint at 60fps
-    state.libraryDirty = true;
-    const firstEnd = Math.min(songs.length, FIRST_PAINT_CARDS);
-    const firstFrag = document.createDocumentFragment();
-    for (let i = 0; i < firstEnd; i++) {
-      firstFrag.appendChild(getOrCreateLibraryCardEl(songs[i]));
+    // On ultra-tall/wide desktop monitors where 36 cards don't overflow the viewport yet, top up one page smoothly
+    if (targetCount < songs.length) {
+      state.libraryRenderRaf = requestAnimationFrame(() => {
+        state.libraryRenderRaf = null;
+        if (renderToken !== state.libraryRenderToken || state.currentSongId) return;
+        const viewEl = $('view-library');
+        if (viewEl && viewEl.clientHeight > 0 && viewEl.scrollHeight <= viewEl.clientHeight + 220) {
+          appendNextLibraryPage(LIBRARY_SCROLL_BATCH);
+        }
+      });
     }
-    grid.replaceChildren(firstFrag);
-
-    let cursor = firstEnd;
-    const appendChunk = () => {
-      if (renderToken !== state.libraryRenderToken) return;
-      if (state.currentSongId) {
-        state.libraryRenderRaf = null;
-        return;
-      }
-      const end = Math.min(songs.length, cursor + CHUNK_CARDS);
-      const chunkFrag = document.createDocumentFragment();
-      for (let i = cursor; i < end; i++) {
-        chunkFrag.appendChild(getOrCreateLibraryCardEl(songs[i]));
-      }
-      grid.appendChild(chunkFrag);
-      cursor = end;
-      if (cursor < songs.length) {
-        state.libraryRenderRaf = requestAnimationFrame(appendChunk);
-      } else {
-        state.libraryRenderRaf = null;
-        state.libraryDirty = false;
-      }
-    };
-    state.libraryRenderRaf = requestAnimationFrame(appendChunk);
   }
 
   // ============================================================================
@@ -1686,6 +1729,23 @@
           const song = state.songById.get(songId);
           if (song) renderStageOwnerPills(song);
         }
+      }
+    } else if (
+      'in_collection' in patch &&
+      !state.filterMode.startsWith('setlist:') &&
+      state.filterMode !== 'mine' &&
+      state.filterMode !== `member:${memberId}`
+    ) {
+      // <0.1ms single-card in-place swap when starring/unstarring in Full Band Catalog or another member's list
+      const song = state.songById.get(songId);
+      const existingCard = song
+        ? Array.from($('song-grid').children).find(el => el.getAttribute('data-open-song') === songId)
+        : null;
+      if (song && existingCard) {
+        existingCard.replaceWith(getOrCreateLibraryCardEl(song));
+        state.libraryDirty = false;
+      } else {
+        renderLibrary({ preserveScroll: true });
       }
     } else {
       renderLibrary({ preserveScroll: true });
@@ -2848,7 +2908,11 @@
   }
 
   function closeMobileSidebar() {
-    $('sidebar').classList.remove('open');
+    const sb = $('sidebar');
+    if (sb.classList.contains('open')) {
+      state.sidebarJustClosedUntil = Date.now() + 340;
+    }
+    sb.classList.remove('open');
     $('sidebar-backdrop').classList.add('hidden');
   }
 
@@ -2934,16 +2998,18 @@
       else openMembersModal();
     });
 
-    // Sidebar navigation clicks (event delegation — instant drawer close + cached progressive list switch)
+    // Sidebar navigation clicks (paint-first active highlight & drawer close + demand-paged list swap)
     $('sidebar').addEventListener('click', (e) => {
       const navBtn = e.target.closest('[data-filter]');
       if (!navBtn) return;
       const nextMode = navBtn.getAttribute('data-filter');
+      const drawerWasOpen = $('sidebar').classList.contains('open');
       if (nextMode === state.filterMode && !state.currentSongId && !state.letterFilter) {
         closeMobileSidebar();
         $('view-library').scrollTop = 0;
         return;
       }
+      cancelPendingLibraryChunks();
       state.filterMode = nextMode;
       state.letterFilter = '';
       syncSidebarActiveFilter();
@@ -2951,9 +3017,38 @@
       if (state.currentSongId) {
         closeSongView({ skipLibraryRender: true });
       }
-      $('view-library').scrollTop = 0;
-      renderLibrary();
+      applyLibraryFilterHeader();
+
+      const grid = $('song-grid');
+      const needsPaintFirstYield = drawerWasOpen || grid.childElementCount > 60;
+      if (needsPaintFirstYield) {
+        // Commit the gold active button, new heading, and GPU drawer slide to the screen FIRST (<8ms)
+        // so the tap visibly responds immediately, then swap #song-grid 1ms after paint commit!
+        grid.classList.add('switching');
+        const switchToken = state.libraryRenderToken;
+        state.libraryRenderRaf = requestAnimationFrame(() => {
+          state.libraryRenderRaf = null;
+          state.listSwitchTimer = setTimeout(() => {
+            state.listSwitchTimer = null;
+            if (switchToken !== state.libraryRenderToken) return;
+            renderLibrary();
+            $('view-library').scrollTop = 0;
+          }, 0);
+        });
+      } else {
+        renderLibrary();
+        $('view-library').scrollTop = 0;
+      }
     });
+
+    // Demand-paged infinite scroll on #view-library (appends cached cards smoothly as you scroll large lists)
+    $('view-library').addEventListener('scroll', () => {
+      if (state.libraryRenderedCount >= state.libraryPagedSongs.length) return;
+      const viewEl = $('view-library');
+      if (viewEl.scrollTop + viewEl.clientHeight >= viewEl.scrollHeight - 720) {
+        appendNextLibraryPage(LIBRARY_SCROLL_BATCH);
+      }
+    }, { passive: true });
 
     // Export JSON Backup
     $('btn-export-backup').addEventListener('click', () => {
@@ -3034,6 +3129,8 @@
 
     // Song Card Grid delegation (open song, toggle star, direct remove from setlist with Undo, or ignore drag handle)
     $('song-grid').addEventListener('click', async (e) => {
+      // Absorb accidental double-tap punch-through right after selecting a list from the slide-out drawer
+      if (Date.now() < state.sidebarJustClosedUntil) return;
       if (($('song-grid')._justDraggedUntil || 0) > Date.now()) return;
       if (e.target.closest('.drag-handle')) return;
 

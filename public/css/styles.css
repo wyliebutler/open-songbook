@@ -494,16 +494,32 @@ body.song-open #brand-home {
   font-weight: 600;
   color: var(--text-main);
   cursor: pointer;
+  user-select: none;
+  transition: background 0.08s ease, border-color 0.08s ease, transform 0.06s ease;
 }
 
-.nav-item:hover {
-  background: var(--bg-elevated);
+@media (hover: hover) {
+  .nav-item:hover {
+    background: var(--bg-elevated);
+  }
+}
+
+.nav-item:active {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: var(--accent);
+  color: var(--accent-bright);
+  transform: scale(0.985);
 }
 
 .nav-item.active {
   background: var(--accent-bg);
-  border-color: rgba(245, 158, 11, 0.35);
+  border-color: rgba(245, 158, 11, 0.45);
   color: var(--accent-bright);
+}
+
+.nav-item.active .nav-count {
+  background: var(--accent);
+  color: #0b1120;
 }
 
 .nav-label {
@@ -741,6 +757,12 @@ body.song-open #brand-home {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr));
   gap: 12px;
+  transition: opacity 0.08s ease;
+}
+
+.song-grid.switching {
+  opacity: 0.48;
+  pointer-events: none;
 }
 
 .song-grid.setlist-stack {
@@ -921,14 +943,17 @@ body.song-open #brand-home {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 14px 16px;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
   cursor: pointer;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 104px;
+}
+
+.song-card:active {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
 }
 
 @media (hover: hover) {
@@ -940,10 +965,6 @@ body.song-open #brand-home {
     border-color: var(--accent);
     background: var(--bg-elevated);
   }
-}
-
-.drag-active-list .song-card {
-  content-visibility: visible;
 }
 
 .card-top-actions {
