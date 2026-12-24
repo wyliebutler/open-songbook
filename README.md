@@ -22,7 +22,9 @@
 
 ---
 
-![Open Songbook — Shared Band Catalog & Collections](./docs/screenshots/02-library-catalog.png)
+<div align="center">
+  <img src="./docs/screenshots/00-live-stage-demo.gif" alt="Open Songbook — 20-Second Live Tour: Band Catalog, Per-Member Key/Capo &amp; Fretboards, Voicings, 2-Column Paper Light Mode, Visual Songwriter Studio &amp; 4-Way Song Importer" width="100%" />
+</div>
 
 ## Why Open Songbook?
 
@@ -80,6 +82,8 @@ On a fresh database (`0` users), Open Songbook automatically presents a guided s
 ### 2. Shared Band Catalog & Personal Collections
 
 Every bandmate gets their own uncluttered **`★ My Collection`** alongside the shared **`♫ Full Band Catalog`** and one-click filters for each bandmate's repertoire.
+
+![Open Songbook — Shared Band Catalog & Personal Collections](./docs/screenshots/02-library-catalog.png)
 
 - **Instant O(1) Search & A–Z Jump Bar:** Filter hundreds of songs at 60 fps by title, artist, tag, musical key (`"key G"`), or capo (`"capo 2"`), plus an optional **`+ Lyrics`** toggle when you only remember a line from a chorus.
 - **Ownership & Repertoire Pills:** Colored member badges on every song card show at a glance who in the band plays that tune. Admins can bulk-assign a new song across multiple bandmates' lists in one tap via **`+ Band Lists`**.
