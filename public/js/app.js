@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.22.5';
+  const CLIENT_APP_VERSION = '1.22.6';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -132,6 +132,7 @@
     popoverChord: null,
     popoverVoicingIdx: 0,
     autoScrollActive: false,
+    autoScrollTapPaused: false,
     autoScrollRaf: null,
     autoScrollAccum: 0,
     autoScrollLastTs: 0,
@@ -1558,19 +1559,35 @@
     $('btn-next-set-song').disabled = idx >= validIds.length - 1;
   }
 
-  // Smooth 60fps Sub-Pixel Auto-Scroll
-  function startAutoScroll() {
+  // Smooth 60fps Sub-Pixel Auto-Scroll (with stage Tap-to-Pause / Tap-to-Resume brake)
+  function startAutoScroll(viaSheetTap = false) {
     if (state.autoScrollActive) return;
+    const scroller = $('song-scroll-container');
+    if (scroller && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 3) {
+      stopAutoScroll(false);
+      showToast('Already at bottom of song');
+      return;
+    }
     state.autoScrollActive = true;
+    state.autoScrollTapPaused = false;
     state.autoScrollAccum = 0;
     state.autoScrollLastTs = 0;
+    hideChordPopover();
     const btn = $('btn-autoscroll');
-    btn.classList.add('playing');
-    btn.textContent = '⏸ Pause';
+    if (btn) {
+      btn.classList.add('playing');
+      btn.classList.remove('tap-paused');
+      btn.textContent = '⏸ Pause';
+    }
     const gigScrollBtn = $('btn-gig-scroll');
     if (gigScrollBtn) {
       gigScrollBtn.classList.add('playing');
+      gigScrollBtn.classList.remove('tap-paused');
       gigScrollBtn.textContent = '⏸ Pause';
+    }
+    if (viaSheetTap) {
+      if (state.gigMode) scheduleGigBarDim();
+      showToast('▶ Auto-scroll resumed');
     }
 
     const step = (ts) => {
@@ -1589,7 +1606,7 @@
         const container = $('song-scroll-container');
         container.scrollTop += px;
         if (container.scrollTop + container.clientHeight >= container.scrollHeight - 2) {
-          stopAutoScroll();
+          stopAutoScroll(false);
           return;
         }
       }
@@ -1598,20 +1615,37 @@
     state.autoScrollRaf = requestAnimationFrame(step);
   }
 
-  function stopAutoScroll() {
+  function stopAutoScroll(keepTapArmed = false) {
     state.autoScrollActive = false;
+    state.autoScrollTapPaused = Boolean(keepTapArmed);
     if (state.autoScrollRaf) cancelAnimationFrame(state.autoScrollRaf);
     state.autoScrollRaf = null;
+    const label = state.autoScrollTapPaused ? '▶ Resume' : '▶ Scroll';
     const btn = $('btn-autoscroll');
     if (btn) {
       btn.classList.remove('playing');
-      btn.textContent = '▶ Scroll';
+      btn.classList.toggle('tap-paused', state.autoScrollTapPaused);
+      btn.textContent = label;
     }
     const gigScrollBtn = $('btn-gig-scroll');
     if (gigScrollBtn) {
       gigScrollBtn.classList.remove('playing');
-      gigScrollBtn.textContent = '▶ Scroll';
+      gigScrollBtn.classList.toggle('tap-paused', state.autoScrollTapPaused);
+      gigScrollBtn.textContent = label;
     }
+  }
+
+  function pauseAutoScrollByTap() {
+    stopAutoScroll(true);
+    if (state.gigMode) scheduleGigBarDim();
+    showToast('⏸ Scroll paused — tap lyrics to resume', {
+      label: '⏹ Stop',
+      duration: 4200,
+      onClick: () => {
+        stopAutoScroll(false);
+        showToast('Auto-scroll stopped');
+      }
+    });
   }
 
   // Fullscreen Gig / Zen Mode (Phone & Tablet 95% screen real estate)
@@ -3349,8 +3383,8 @@
     });
 
     $('btn-autoscroll').addEventListener('click', () => {
-      if (state.autoScrollActive) stopAutoScroll();
-      else startAutoScroll();
+      if (state.autoScrollActive) stopAutoScroll(false);
+      else startAutoScroll(false);
     });
     $('btn-speed-down').addEventListener('click', () => {
       if (!state.currentSongId) return;
@@ -3413,8 +3447,8 @@
     });
     $('btn-gig-scroll').addEventListener('click', () => {
       scheduleGigBarDim();
-      if (state.autoScrollActive) stopAutoScroll();
-      else startAutoScroll();
+      if (state.autoScrollActive) stopAutoScroll(false);
+      else startAutoScroll(false);
     });
     document.addEventListener('fullscreenchange', () => {
       // If user exited hardware fullscreen via Android Back gesture while in Gig Mode, keep UI synced
@@ -3451,8 +3485,49 @@
       card.innerHTML = window.ChordEngine.renderChordSvg(ch, state.diagramVoicings[ch], { width: 108, height: 136 });
     });
 
-    // Tap inline chord -> open floating popover; in Gig Mode, tapping blank lyric area wakes floating controls
-    $('song-sheet').addEventListener('click', (e) => {
+    // Stage Tap-to-Pause / Tap-to-Resume while Auto-Scroll is armed, inline Chord Popover when idle, & Gig bar wake
+    let sheetPointerStart = null;
+    $('song-scroll-container').addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      sheetPointerStart = {
+        x: e.clientX,
+        y: e.clientY,
+        ts: Date.now(),
+        scrollTop: $('song-scroll-container').scrollTop,
+        wasScrolling: state.autoScrollActive
+      };
+    }, { passive: true });
+
+    $('song-scroll-container').addEventListener('click', (e) => {
+      if (e.target.closest('button, a, textarea, input, select, label, .chord-diagrams-strip')) {
+        return;
+      }
+      if (window.getSelection && String(window.getSelection()).trim().length > 0) {
+        return;
+      }
+
+      const ptr = sheetPointerStart;
+      const dist = ptr ? Math.hypot(e.clientX - ptr.x, e.clientY - ptr.y) : 0;
+      const elapsed = ptr ? (Date.now() - ptr.ts) : 0;
+
+      // 1. Actively auto-scrolling: single tap anywhere on lyrics/chords/margins acts as an instant emergency brake!
+      if (state.autoScrollActive) {
+        if (!ptr || (dist <= 28 && elapsed <= 650)) {
+          pauseAutoScrollByTap();
+        }
+        return;
+      }
+
+      // 2. Armed from a previous sheet tap-pause: clean tap (not a manual scroll drag) resumes auto-scroll!
+      if (state.autoScrollTapPaused) {
+        const scrollDelta = ptr ? Math.abs($('song-scroll-container').scrollTop - ptr.scrollTop) : 0;
+        if (!ptr || (dist <= 16 && elapsed <= 550 && scrollDelta <= 6)) {
+          startAutoScroll(true);
+        }
+        return;
+      }
+
+      // 3. Normal idle stage mode: tap inline chord -> open voicing diagram; in Full Screen -> wake/dim floating bar
       const chordEl = e.target.closest('[data-popup-chord]');
       if (chordEl) {
         showChordPopover(chordEl.getAttribute('data-popup-chord'));
@@ -4806,8 +4881,8 @@
       // Mode 4 (Space / Enter): Toggle hands-free continuous Auto-Scroll
       if (e.code === 'Space' || e.key === 'Enter') {
         e.preventDefault();
-        if (state.autoScrollActive) stopAutoScroll();
-        else startAutoScroll();
+        if (state.autoScrollActive) stopAutoScroll(false);
+        else startAutoScroll(false);
         return;
       }
 
