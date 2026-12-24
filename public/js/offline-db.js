@@ -9,6 +9,7 @@
   const DB_NAME = BRAND.idbName || 'OpenSongbookDB';
   const AUTH_TOKEN_KEY = `${BRAND.storagePrefix || 'songbook_'}auth_token`;
   const DB_VERSION = 1;
+  const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
   let dbPromise = null;
 
@@ -88,7 +89,7 @@
     ]);
     return {
       members: members.sort((a, b) => (a.created_at || 0) - (b.created_at || 0)),
-      songs: songs.filter(s => !s.deleted).sort((a, b) => a.title.localeCompare(b.title)),
+      songs: songs.filter(s => !s.deleted).sort((a, b) => TITLE_COLLATOR.compare(a.title || '', b.title || '')),
       memberSongs,
       setlists: setlists.filter(s => !s.deleted).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)),
       pendingCount: outbox.length

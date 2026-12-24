@@ -74,6 +74,18 @@ button, input, select, textarea {
   color: var(--text-main);
 }
 
+button,
+a,
+summary,
+select,
+input,
+[role="button"],
+.song-card,
+.nav-item,
+.az-pill {
+  touch-action: manipulation;
+}
+
 input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]),
 select,
 textarea {
@@ -342,15 +354,29 @@ body.song-open #brand-home {
 }
 
 .icon-btn.mobile-menu-btn {
+  width: 48px;
+  height: 44px;
+  border-radius: 11px;
+  flex-shrink: 0;
   background: var(--accent);
   border-color: var(--accent);
   color: #0b1120;
-  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.28);
+  box-shadow: 0 2px 10px rgba(245, 158, 11, 0.32);
+  transition: background 0.12s, border-color 0.12s, transform 0.08s;
+}
+
+.icon-btn.mobile-menu-btn svg {
+  width: 24px;
+  height: 24px;
 }
 
 .icon-btn.mobile-menu-btn:hover {
   background: var(--accent-bright);
   border-color: var(--accent-bright);
+}
+
+.icon-btn.mobile-menu-btn:active {
+  transform: scale(0.95);
 }
 
 .icon-btn-sm {
@@ -902,8 +928,18 @@ body.song-open #brand-home {
   background: var(--bg-surface);
   cursor: pointer;
   content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-  transition: transform 0.12s, border-color 0.14s, background 0.14s;
+  contain-intrinsic-size: auto 104px;
+}
+
+@media (hover: hover) {
+  .song-card {
+    transition: border-color 0.14s, background 0.14s;
+  }
+
+  .song-card:hover {
+    border-color: var(--accent);
+    background: var(--bg-elevated);
+  }
 }
 
 .drag-active-list .song-card {
@@ -935,11 +971,6 @@ body.song-open #brand-home {
   color: var(--danger);
   border-color: var(--danger);
   background: rgba(239, 68, 68, 0.12);
-}
-
-.song-card:hover {
-  border-color: var(--accent);
-  background: var(--bg-elevated);
 }
 
 .song-card-top {
@@ -3121,18 +3152,26 @@ body.gig-mode .song-header-card {
   }
 
   .sidebar {
+    width: 272px;
     position: fixed;
     top: 58px;
     bottom: 0;
     left: 0;
     z-index: 50;
     transform: translateX(-100%);
-    transition: transform 0.2s ease;
-    box-shadow: var(--shadow);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
   }
 
   .sidebar.open {
     transform: translateX(0);
+    box-shadow: var(--shadow);
+  }
+
+  .sidebar .nav-item {
+    min-height: 42px;
+    padding: 10px 12px;
+    font-size: 14px;
   }
 
   .sidebar-backdrop {
@@ -3248,6 +3287,13 @@ body.gig-mode .song-header-card {
     height: 32px;
   }
 
+  /* Keep the Gold Lists button generously sized on 8" portrait tablets (600px CSS width) & phones */
+  .icon-btn.mobile-menu-btn {
+    width: 46px;
+    height: 42px;
+    border-radius: 10px;
+  }
+
   .member-switcher {
     height: 32px;
     padding: 0 7px 0 4px;
@@ -3274,6 +3320,16 @@ body.gig-mode .song-header-card {
 
   .version-badge:not(.update-ready) {
     display: none;
+  }
+
+  .icon-btn.mobile-menu-btn {
+    width: 42px;
+    height: 40px;
+  }
+
+  .icon-btn.mobile-menu-btn svg {
+    width: 22px;
+    height: 22px;
   }
 }
 

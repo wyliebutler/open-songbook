@@ -2,8 +2,10 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.22.2';
+  const CLIENT_APP_VERSION = '1.22.3';
   const REHEARSAL_POLL_MS = 60000;
+  const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+  const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
   const BRAND = window.SONGBOOK_BRAND || {
     appSlug: 'open-songbook',
     defaultBandName: 'Open Songbook',
@@ -114,8 +116,12 @@
     setlistBuilderScope: 'all', // 'mine' | 'all'
     ownersBySongId: new Map(),
     collectionCountByMemberId: new Map(),
+    songsByMemberId: new Map(),
     songById: new Map(),
     memberById: new Map(),
+    libraryDirty: true,
+    libraryRenderRaf: null,
+    libraryRenderToken: 0,
     gigMode: false,
     gigDimTimer: null,
     diagramVoicings: {}, // chordName -> index
@@ -290,10 +296,15 @@
   }
 
   function rebuildIndexes() {
+    state.libraryDirty = true;
     state.memberById.clear();
     state.collectionCountByMemberId.clear();
+    state.songsByMemberId.clear();
     state.songById.clear();
     state.ownersBySongId.clear();
+
+    // Keep master catalog sorted once by Title using fast Intl.Collator so Title lists need 0 sorting on switch
+    state.songs.sort((a, b) => compareText(a.title, b.title));
 
     for (const m of state.members) {
       state.memberById.set(m.id, m);
@@ -307,26 +318,38 @@
       holdersMap.set(s.id, []);
     }
 
-    // Single pass across visible members x memberSongsMap for exact O(1) collection counts & owner badges
+    // Single pass across visible members x memberSongsMap for exact O(1) collection lists, counts & owner badges
     for (const m of state.members) {
-      let mCount = 0;
+      const mSongs = [];
       for (const s of state.songs) {
         const ms = state.memberSongsMap.get(`${m.id}::${s.id}`);
         if (ms && ms.in_collection) {
-          mCount++;
+          mSongs.push(s);
           holdersMap.get(s.id).push(m);
         }
       }
-      state.collectionCountByMemberId.set(m.id, mCount);
+      state.collectionCountByMemberId.set(m.id, mSongs.length);
+      state.songsByMemberId.set(m.id, mSongs);
     }
 
     for (const s of state.songs) {
       const holders = holdersMap.get(s.id) || [];
+      let ownersEntry;
+      let ownerSig;
       if (holders.length > 0) {
-        state.ownersBySongId.set(s.id, { owners: holders, fallbackCreator: false });
+        ownersEntry = { owners: holders, fallbackCreator: false };
+        ownerSig = '0:' + holders.map(m => `${m.id}:${m.name}:${m.avatar_color || ''}`).join('|');
       } else {
         const creator = s.created_by ? state.memberById.get(s.created_by) : null;
-        state.ownersBySongId.set(s.id, creator ? { owners: [creator], fallbackCreator: true } : { owners: [], fallbackCreator: false });
+        ownersEntry = creator
+          ? { owners: [creator], fallbackCreator: true }
+          : { owners: [], fallbackCreator: false };
+        ownerSig = creator ? `1:${creator.id}:${creator.name}:${creator.avatar_color || ''}` : '';
+      }
+      state.ownersBySongId.set(s.id, ownersEntry);
+      if (s._ownerSig !== ownerSig) {
+        s._ownerSig = ownerSig;
+        s._ownerPillsHtml = undefined;
       }
     }
   }
@@ -361,11 +384,11 @@
     renderActiveMemberChip();
     renderSidebar();
     if (state.currentSongId) {
-      const stillExists = state.songs.some(s => s.id === state.currentSongId);
+      const stillExists = state.songById.has(state.currentSongId);
       if (stillExists) renderStageSong();
       else closeSongView();
     } else {
-      renderLibrary();
+      renderLibrary({ preserveScroll: true });
     }
     updateSyncBadge();
   }
@@ -611,7 +634,33 @@
     $('btn-clear-samples').classList.toggle('hidden', !(hasSamples && isAdmin()));
   }
 
+  // O(1) active highlight toggle when switching lists (avoids rebuilding sidebar DOM & unblocking drawer animation)
+  function syncSidebarActiveFilter() {
+    const active = state.filterMode;
+    document.querySelectorAll('#sidebar [data-filter]').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-filter') === active);
+    });
+  }
+
   const AZ_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+  let azButtonsMap = null;
+
+  function ensureAzBarDom(bar) {
+    if (azButtonsMap && bar.childElementCount > 0) return azButtonsMap;
+    azButtonsMap = new Map();
+    const frag = document.createDocumentFragment();
+    for (const ch of ['', '#', ...AZ_LETTERS]) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'az-pill';
+      btn.setAttribute('data-az-letter', ch);
+      btn.textContent = ch === '' ? 'All' : ch;
+      frag.appendChild(btn);
+      azButtonsMap.set(ch, btn);
+    }
+    bar.replaceChildren(frag);
+    return azButtonsMap;
+  }
 
   function renderAzJumpBar(candidateSongs, isSetlist) {
     const bar = $('az-jump-bar');
@@ -633,27 +682,48 @@
       state.letterFilter = '';
     }
 
-    const keys = present.has('#') ? ['#', ...AZ_LETTERS] : AZ_LETTERS;
-    bar.innerHTML =
-      `<button type="button" class="az-pill ${state.letterFilter === '' ? 'active' : ''}" data-az-letter="">All</button>` +
-      keys.map(ch => {
-        const has = present.has(ch);
-        const active = state.letterFilter === ch;
-        return `<button type="button" class="az-pill ${active ? 'active' : ''}" data-az-letter="${ch}" ${!has && !active ? 'disabled' : ''}>${ch}</button>`;
-      }).join('');
+    const btns = ensureAzBarDom(bar);
+    const allBtn = btns.get('');
+    if (allBtn) allBtn.classList.toggle('active', state.letterFilter === '');
+
+    const hashBtn = btns.get('#');
+    if (hashBtn) {
+      const hasHash = present.has('#');
+      const activeHash = state.letterFilter === '#';
+      hashBtn.classList.toggle('hidden', !hasHash && !activeHash);
+      hashBtn.classList.toggle('active', activeHash);
+      hashBtn.disabled = !hasHash && !activeHash;
+    }
+
+    for (let i = 0; i < AZ_LETTERS.length; i++) {
+      const ch = AZ_LETTERS[i];
+      const btn = btns.get(ch);
+      if (!btn) continue;
+      const has = present.has(ch);
+      const active = state.letterFilter === ch;
+      btn.classList.toggle('active', active);
+      btn.disabled = !has && !active;
+    }
   }
 
   function getEffectivePlayedKey(song) {
     if (!song || !song.original_key) return '';
-    const myMs = getMemberSong(state.activeMemberId, song.id);
-    const tr = Number(myMs.transpose || 0);
-    const prefFlats = window.ChordEngine.shouldPreferFlats(song.original_key, tr, myMs.prefer_flats);
-    return window.ChordEngine.transposeChord(song.original_key, tr, prefFlats) || '';
+    const myMs = state.memberSongsMap.get(`${state.activeMemberId}::${song.id}`);
+    const tr = myMs ? Number(myMs.transpose || 0) : 0;
+    const pf = Boolean(myMs && myMs.prefer_flats);
+    const stamp = `${song.original_key}|${tr}|${pf ? 1 : 0}`;
+    if (song._effKeyStamp === stamp) return song._effKeyVal;
+    const prefFlats = window.ChordEngine.shouldPreferFlats(song.original_key, tr, pf);
+    const val = window.ChordEngine.transposeChord(song.original_key, tr, prefFlats) || '';
+    song._effKeyStamp = stamp;
+    song._effKeyVal = val;
+    return val;
   }
 
   // Filter & Sort songs for Library View
   function getFilteredSongs() {
     let list = [];
+    let isPreSortedByTitle = false;
     const activeMember = getActiveMember();
     const setlistBar = $('setlist-actions-bar');
     setlistBar.classList.add('hidden');
@@ -661,18 +731,23 @@
     if (state.filterMode === 'mine') {
       $('library-heading').textContent = `${firstName(activeMember.name)}’s Collection`;
       $('library-subtitle').textContent = 'Your personal stage songbook — tap ☆ on any band song to add it here';
-      list = state.songs.filter(s => getMemberSong(state.activeMemberId, s.id).in_collection);
+      const mySongs = state.songsByMemberId.get(state.activeMemberId) || [];
+      list = state.sortBy === 'title' ? mySongs : [...mySongs];
+      isPreSortedByTitle = true;
     } else if (state.filterMode === 'all') {
       const bandMemberCount = state.members.filter(m => !m.is_ghost).length;
       $('library-heading').textContent = 'Full Band Catalog';
       $('library-subtitle').textContent = `Every song shared across all ${bandMemberCount} band members`;
-      list = [...state.songs];
+      list = state.sortBy === 'title' ? state.songs : [...state.songs];
+      isPreSortedByTitle = true;
     } else if (state.filterMode.startsWith('member:')) {
       const memberId = state.filterMode.slice(7);
-      const target = state.members.find(m => m.id === memberId);
+      const target = state.memberById.get(memberId) || state.members.find(m => m.id === memberId);
       $('library-heading').textContent = target ? `${target.name}’s Collection` : 'Member Collection';
       $('library-subtitle').textContent = target ? (target.is_ghost && isAdmin() ? `${target.role} • Ghost User (Hidden from Band)` : target.role) : '';
-      list = state.songs.filter(s => getMemberSong(memberId, s.id).in_collection);
+      const memberSongs = state.songsByMemberId.get(memberId) || [];
+      list = state.sortBy === 'title' ? memberSongs : [...memberSongs];
+      isPreSortedByTitle = true;
     } else if (state.filterMode.startsWith('setlist:')) {
       const setlistId = state.filterMode.slice(8);
       const sl = state.setlists.find(x => x.id === setlistId);
@@ -684,7 +759,7 @@
         const ghostReadOnly = Boolean(state.authMember?.is_ghost && sl.owner_id !== state.activeMemberId);
         $('btn-edit-setlist').classList.toggle('hidden', ghostReadOnly);
         list = (sl.song_ids || [])
-          .map(id => state.songs.find(s => s.id === id))
+          .map(id => state.songById.get(id))
           .filter(Boolean);
       }
     }
@@ -783,16 +858,16 @@
             return b.score - a.score;
           }
           if (state.sortBy === 'artist') {
-            return (a.song.artist || 'zzz').localeCompare(b.song.artist || 'zzz') || a.song.title.localeCompare(b.song.title);
+            return compareText(a.song.artist || 'zzz', b.song.artist || 'zzz') || compareText(a.song.title, b.song.title);
           }
           if (state.sortBy === 'recent') {
             return (b.song.updated_at || 0) - (a.song.updated_at || 0);
           }
           if (state.sortBy === 'key') {
-            return (getEffectivePlayedKey(a.song) || 'ZZZ').localeCompare(getEffectivePlayedKey(b.song) || 'ZZZ') ||
-              a.song.title.localeCompare(b.song.title);
+            return compareText(getEffectivePlayedKey(a.song) || 'ZZZ', getEffectivePlayedKey(b.song) || 'ZZZ') ||
+              compareText(a.song.title, b.song.title);
           }
-          return a.song.title.localeCompare(b.song.title);
+          return compareText(a.song.title, b.song.title);
         });
       }
       const matchedList = scored.map(x => x.song);
@@ -802,21 +877,21 @@
         : matchedList;
     }
 
-    // Sort (preserve setlist order when viewing a setlist unless searching)
+    // Sort (preserve setlist order when viewing a setlist; skip sort altogether when already pre-sorted by Title)
     const isSetlist = state.filterMode.startsWith('setlist:');
-    if (!isSetlist) {
+    if (!isSetlist && !(isPreSortedByTitle && state.sortBy === 'title')) {
       list.sort((a, b) => {
         if (state.sortBy === 'artist') {
-          return (a.artist || 'zzz').localeCompare(b.artist || 'zzz') || a.title.localeCompare(b.title);
+          return compareText(a.artist || 'zzz', b.artist || 'zzz') || compareText(a.title, b.title);
         }
         if (state.sortBy === 'recent') {
           return (b.updated_at || 0) - (a.updated_at || 0);
         }
         if (state.sortBy === 'key') {
-          return (getEffectivePlayedKey(a) || 'ZZZ').localeCompare(getEffectivePlayedKey(b) || 'ZZZ') ||
-            a.title.localeCompare(b.title);
+          return compareText(getEffectivePlayedKey(a) || 'ZZZ', getEffectivePlayedKey(b) || 'ZZZ') ||
+            compareText(a.title, b.title);
         }
-        return a.title.localeCompare(b.title);
+        return compareText(a.title, b.title);
       });
     }
 
@@ -826,7 +901,120 @@
       : list;
   }
 
-  function renderLibrary() {
+  const cardScratchEl = document.createElement('div');
+
+  function getCachedOwnerPillsHtml(song) {
+    if (song._ownerPillsHtml !== undefined) return song._ownerPillsHtml;
+    const { owners, fallbackCreator } = getSongCollectionOwners(song);
+    if (!owners.length) {
+      song._ownerPillsHtml = '';
+      return '';
+    }
+    const maxShown = 3;
+    const shownOwners = owners.slice(0, maxShown);
+    const extraCount = Math.max(0, owners.length - maxShown);
+    const escapedTooltip = escapeHtml(
+      fallbackCreator
+        ? `Added by ${owners[0].name}`
+        : `In collection: ${owners.map(m => m.name).join(', ')}`
+    );
+    song._ownerPillsHtml = shownOwners.map(m =>
+      `<span class="owner-name-pill" title="${escapedTooltip}"><span class="owner-dot" style="background:${escapeHtml(m.avatar_color || '#f59e0b')}"></span>${escapeHtml(firstName(m.name))}</span>`
+    ).join('') + (extraCount > 0 ? `<span class="owner-name-pill" title="${escapedTooltip}">+${extraCount}</span>` : '');
+    return song._ownerPillsHtml;
+  }
+
+  function buildSongCardHtml(song, opts = null) {
+    const isSetlist = Boolean(opts && opts.isSetlist);
+    const idx = opts ? opts.idx : 0;
+    const setlistId = (opts && opts.setlistId) || '';
+    const canReorderSetlist = Boolean(opts && opts.canReorderSetlist);
+    const canEditSetlist = Boolean(opts && opts.canEditSetlist);
+
+    const myMs = state.memberSongsMap.get(`${state.activeMemberId}::${song.id}`);
+    const inMine = Boolean(myMs && myMs.in_collection);
+    const effectiveCapo = (myMs && myMs.capo_override !== null && myMs.capo_override !== undefined)
+      ? myMs.capo_override
+      : (song.capo || 0);
+    const playedKey = getEffectivePlayedKey(song);
+    const ownerPillsHtml = getCachedOwnerPillsHtml(song);
+
+    const orderPrefix = isSetlist ? `<span style="color:var(--accent-bright);margin-right:6px">${idx + 1}.</span>` : '';
+    const dragHandleHtml = canReorderSetlist
+      ? `<span class="drag-handle" title="Drag up or down to reorder setlist" aria-label="Drag to reorder">⠿</span>`
+      : '';
+    const removeSetBtnHtml = canEditSetlist
+      ? `<button type="button" class="card-remove-set-btn" data-remove-from-setlist="${escapeHtml(song.id)}" title="Remove from this setlist">✕</button>`
+      : '';
+
+    return `
+      <div class="song-card" data-open-song="${escapeHtml(song.id)}" data-setlist-idx="${isSetlist ? idx : ''}" data-setlist-id="${setlistId}">
+        ${dragHandleHtml}
+        <div class="setlist-card-body">
+          <div class="song-card-top">
+            <div>
+              <h3 class="song-card-title">${orderPrefix}${escapeHtml(song.title)}</h3>
+              <div class="song-card-artist">${escapeHtml(song.artist || 'Traditional / Band Arrangement')}</div>
+            </div>
+            <div class="card-top-actions">
+              <button class="card-star-btn ${inMine ? 'starred' : ''}" data-star-song="${escapeHtml(song.id)}" title="${inMine ? 'In your personal collection (tap to remove from My Collection)' : 'Add to your personal collection'}">
+                ${inMine ? '★' : '☆'}
+              </button>
+              ${removeSetBtnHtml}
+            </div>
+          </div>
+          <div class="song-card-bottom">
+            <div class="card-badges">
+              ${playedKey ? `<span class="mini-badge key">Key ${escapeHtml(playedKey)}</span>` : ''}
+              ${effectiveCapo > 0 ? `<span class="mini-badge">Capo ${effectiveCapo}</span>` : ''}
+              ${(song.tags || []).slice(0, 2).map(t => `<span class="mini-badge">${escapeHtml(t)}</span>`).join('')}
+              ${song.is_sample ? `<span class="mini-badge">Sample</span>` : ''}
+            </div>
+            <div class="owner-pills-wrap">
+              ${ownerPillsHtml}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function getOrCreateLibraryCardEl(song) {
+    const myMs = state.memberSongsMap.get(`${state.activeMemberId}::${song.id}`);
+    const inMine = Boolean(myMs && myMs.in_collection);
+    const effectiveCapo = (myMs && myMs.capo_override !== null && myMs.capo_override !== undefined)
+      ? myMs.capo_override
+      : (song.capo || 0);
+    const tr = myMs ? (myMs.transpose || 0) : 0;
+    const pf = Boolean(myMs && myMs.prefer_flats);
+    const stamp = `${state.activeMemberId}|${song.updated_at}|${inMine ? 1 : 0}|${effectiveCapo}|${tr}|${pf ? 1 : 0}|${song._ownerSig || ''}`;
+
+    if (song._libCardEl && song._libCardStamp === stamp) {
+      return song._libCardEl;
+    }
+    cardScratchEl.innerHTML = buildSongCardHtml(song, null);
+    const el = cardScratchEl.firstElementChild;
+    song._libCardEl = el;
+    song._libCardStamp = stamp;
+    return el;
+  }
+
+  function cancelPendingLibraryChunks() {
+    if (state.libraryRenderRaf) {
+      cancelAnimationFrame(state.libraryRenderRaf);
+      state.libraryRenderRaf = null;
+    }
+    state.libraryRenderToken++;
+  }
+
+  // Fast Cached-DOM + 2-Stage Progressive Viewport Renderer:
+  // Paints the first screenful (36 cards) in <3ms so tablet drawer transitions & taps feel instantaneous,
+  // then streams any remaining below-the-fold cards in non-blocking animation-frame chunks.
+  function renderLibrary(opts = null) {
+    cancelPendingLibraryChunks();
+    const renderToken = state.libraryRenderToken;
+    const preserveScroll = Boolean(opts && opts.preserveScroll);
+
     const songs = getFilteredSongs();
     const grid = $('song-grid');
     const isSetlist = state.filterMode.startsWith('setlist:');
@@ -847,72 +1035,66 @@
           <p>Browse the <strong>Full Band Catalog</strong> to star bandmates' songs, add a new song, or import your Ultimate Guitar tabs.</p>
         </div>
       `;
+      state.libraryDirty = false;
       return;
     }
 
-    grid.innerHTML = songs.map((song, idx) => {
-      const myMs = getMemberSong(state.activeMemberId, song.id);
-      const inMine = Boolean(myMs.in_collection);
-      const effectiveCapo = myMs.capo_override !== null && myMs.capo_override !== undefined
-        ? myMs.capo_override
-        : (song.capo || 0);
-      const preferFlats = window.ChordEngine.shouldPreferFlats(song.original_key, myMs.transpose || 0, myMs.prefer_flats);
-      const playedKey = song.original_key
-        ? window.ChordEngine.transposeChord(song.original_key, myMs.transpose || 0, preferFlats)
-        : '';
-      const { owners, fallbackCreator } = getSongCollectionOwners(song);
+    if (isSetlist) {
+      grid.innerHTML = songs.map((song, idx) => buildSongCardHtml(song, {
+        isSetlist: true,
+        idx,
+        setlistId,
+        canReorderSetlist,
+        canEditSetlist
+      })).join('');
+      state.libraryDirty = false;
+      return;
+    }
 
-      const maxShown = 3;
-      const shownOwners = owners.slice(0, maxShown);
-      const extraCount = Math.max(0, owners.length - maxShown);
-      const ownerTooltip = owners.length
-        ? (fallbackCreator
-          ? `Added by ${owners[0].name}`
-          : `In collection: ${owners.map(m => m.name).join(', ')}`)
-        : '';
-      const ownerPillsHtml = shownOwners.map(m =>
-        `<span class="owner-name-pill" title="${escapeHtml(ownerTooltip)}"><span class="owner-dot" style="background:${escapeHtml(m.avatar_color || '#f59e0b')}"></span>${escapeHtml(firstName(m.name))}</span>`
-      ).join('') + (extraCount > 0 ? `<span class="owner-name-pill" title="${escapeHtml(ownerTooltip)}">+${extraCount}</span>` : '');
+    const FIRST_PAINT_CARDS = 36;
+    const CHUNK_CARDS = 140;
 
-      const orderPrefix = isSetlist ? `<span style="color:var(--accent-bright);margin-right:6px">${idx + 1}.</span>` : '';
-      const dragHandleHtml = canReorderSetlist
-        ? `<span class="drag-handle" title="Drag up or down to reorder setlist" aria-label="Drag to reorder">⠿</span>`
-        : '';
-      const removeSetBtnHtml = canEditSetlist
-        ? `<button type="button" class="card-remove-set-btn" data-remove-from-setlist="${escapeHtml(song.id)}" title="Remove from this setlist">✕</button>`
-        : '';
+    if (preserveScroll || songs.length <= 48) {
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < songs.length; i++) {
+        frag.appendChild(getOrCreateLibraryCardEl(songs[i]));
+      }
+      grid.replaceChildren(frag);
+      state.libraryDirty = false;
+      return;
+    }
 
-      return `
-        <div class="song-card" data-open-song="${escapeHtml(song.id)}" data-setlist-idx="${isSetlist ? idx : ''}" data-setlist-id="${setlistId || ''}">
-          ${dragHandleHtml}
-          <div class="setlist-card-body">
-            <div class="song-card-top">
-              <div>
-                <h3 class="song-card-title">${orderPrefix}${escapeHtml(song.title)}</h3>
-                <div class="song-card-artist">${escapeHtml(song.artist || 'Traditional / Band Arrangement')}</div>
-              </div>
-              <div class="card-top-actions">
-                <button class="card-star-btn ${inMine ? 'starred' : ''}" data-star-song="${escapeHtml(song.id)}" title="${inMine ? 'In your personal collection (tap to remove from My Collection)' : 'Add to your personal collection'}">
-                  ${inMine ? '★' : '☆'}
-                </button>
-                ${removeSetBtnHtml}
-              </div>
-            </div>
-            <div class="song-card-bottom">
-              <div class="card-badges">
-                ${playedKey ? `<span class="mini-badge key">Key ${escapeHtml(playedKey)}</span>` : ''}
-                ${effectiveCapo > 0 ? `<span class="mini-badge">Capo ${effectiveCapo}</span>` : ''}
-                ${(song.tags || []).slice(0, 2).map(t => `<span class="mini-badge">${escapeHtml(t)}</span>`).join('')}
-                ${song.is_sample ? `<span class="mini-badge">Sample</span>` : ''}
-              </div>
-              <div class="owner-pills-wrap">
-                ${ownerPillsHtml}
-              </div>
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
+    // Large list switch: attach above-the-fold cards immediately (<3ms) so drawer slide & highlight paint at 60fps
+    state.libraryDirty = true;
+    const firstEnd = Math.min(songs.length, FIRST_PAINT_CARDS);
+    const firstFrag = document.createDocumentFragment();
+    for (let i = 0; i < firstEnd; i++) {
+      firstFrag.appendChild(getOrCreateLibraryCardEl(songs[i]));
+    }
+    grid.replaceChildren(firstFrag);
+
+    let cursor = firstEnd;
+    const appendChunk = () => {
+      if (renderToken !== state.libraryRenderToken) return;
+      if (state.currentSongId) {
+        state.libraryRenderRaf = null;
+        return;
+      }
+      const end = Math.min(songs.length, cursor + CHUNK_CARDS);
+      const chunkFrag = document.createDocumentFragment();
+      for (let i = cursor; i < end; i++) {
+        chunkFrag.appendChild(getOrCreateLibraryCardEl(songs[i]));
+      }
+      grid.appendChild(chunkFrag);
+      cursor = end;
+      if (cursor < songs.length) {
+        state.libraryRenderRaf = requestAnimationFrame(appendChunk);
+      } else {
+        state.libraryRenderRaf = null;
+        state.libraryDirty = false;
+      }
+    };
+    state.libraryRenderRaf = requestAnimationFrame(appendChunk);
   }
 
   // ============================================================================
@@ -945,7 +1127,7 @@
   }
 
   function openSongView(songId, setlistCtx = null) {
-    const song = state.songs.find(s => s.id === songId);
+    const song = state.songById.get(songId) || state.songs.find(s => s.id === songId);
     if (!song) return;
 
     if (!state.currentSongId) {
@@ -973,7 +1155,8 @@
     ensureBackSentinel();
   }
 
-  function closeSongView() {
+  function closeSongView(opts = null) {
+    const skipLibraryRender = Boolean(opts && opts.skipLibraryRender);
     exitGigMode();
     stopAutoScroll();
     releaseWakeLock();
@@ -984,8 +1167,12 @@
     document.body.classList.remove('song-open');
     $('view-song').classList.add('hidden');
     $('view-library').classList.remove('hidden');
-    renderLibrary();
-    $('view-library').scrollTop = state.libraryScrollTop || 0;
+    if (!skipLibraryRender) {
+      if (state.libraryDirty) {
+        renderLibrary({ preserveScroll: true });
+      }
+      $('view-library').scrollTop = state.libraryScrollTop || 0;
+    }
   }
 
   function getParsedStageSong(song, transpose, preferFlats) {
@@ -1306,7 +1493,7 @@
       bar.classList.add('hidden');
       return;
     }
-    const validIds = (sl.song_ids || []).filter(id => state.songs.some(s => s.id === id));
+    const validIds = (sl.song_ids || []).filter(id => state.songById.has(id));
     const idx = validIds.indexOf(state.currentSongId);
     if (idx === -1) {
       bar.classList.add('hidden');
@@ -1459,6 +1646,9 @@
     };
 
     state.memberSongsMap.set(`${memberId}::${songId}`, updated);
+    if (('in_collection' in patch) || ('transpose' in patch) || ('capo_override' in patch) || ('prefer_flats' in patch)) {
+      state.libraryDirty = true;
+    }
     if ('in_collection' in patch) {
       rebuildIndexes();
       renderSidebar();
@@ -1498,7 +1688,7 @@
         }
       }
     } else {
-      renderLibrary();
+      renderLibrary({ preserveScroll: true });
     }
 
     await window.OfflineDB.putLocalMemberSong(updated);
@@ -1583,7 +1773,6 @@
         if (existingIdx >= 0) state.songs[existingIdx] = savedSong;
         else {
           state.songs.push(savedSong);
-          state.songs.sort((a, b) => a.title.localeCompare(b.title));
         }
         rebuildIndexes();
         renderSidebar();
@@ -2745,16 +2934,25 @@
       else openMembersModal();
     });
 
-    // Sidebar navigation clicks (event delegation)
+    // Sidebar navigation clicks (event delegation — instant drawer close + cached progressive list switch)
     $('sidebar').addEventListener('click', (e) => {
       const navBtn = e.target.closest('[data-filter]');
       if (!navBtn) return;
-      state.filterMode = navBtn.getAttribute('data-filter');
+      const nextMode = navBtn.getAttribute('data-filter');
+      if (nextMode === state.filterMode && !state.currentSongId && !state.letterFilter) {
+        closeMobileSidebar();
+        $('view-library').scrollTop = 0;
+        return;
+      }
+      state.filterMode = nextMode;
       state.letterFilter = '';
-      if (state.currentSongId) closeSongView();
-      renderSidebar();
-      renderLibrary();
+      syncSidebarActiveFilter();
       closeMobileSidebar();
+      if (state.currentSongId) {
+        closeSongView({ skipLibraryRender: true });
+      }
+      $('view-library').scrollTop = 0;
+      renderLibrary();
     });
 
     // Export JSON Backup
@@ -2854,7 +3052,7 @@
         const nextIds = prevIds.filter((_, i) => i !== removeAt);
         const removedSong = state.songById.get(targetSongId);
         sl.song_ids = nextIds;
-        renderLibrary();
+        renderLibrary({ preserveScroll: true });
         await persistSetlist({ ...sl, song_ids: nextIds, updated_at: Date.now() });
 
         showToast(`Removed “${removedSong?.title || 'song'}” from ${sl.name}`, {
@@ -2867,7 +3065,7 @@
             if (!restored.includes(targetSongId)) {
               restored.splice(Math.min(removeAt, restored.length), 0, targetSongId);
               curSl.song_ids = restored;
-              renderLibrary();
+              renderLibrary({ preserveScroll: true });
               await persistSetlist({ ...curSl, song_ids: restored, updated_at: Date.now() });
               showToast(`Restored “${removedSong?.title || 'song'}”`);
             }
@@ -2904,12 +3102,12 @@
       if (!sl) return;
       if (state.authMember?.is_ghost && sl.owner_id !== state.activeMemberId) return;
 
-      const validIds = (sl.song_ids || []).filter(id => state.songs.some(s => s.id === id));
+      const validIds = (sl.song_ids || []).filter(id => state.songById.has(id));
       if (fromIdx < 0 || fromIdx >= validIds.length || toIdx < 0 || toIdx >= validIds.length) return;
       const [moved] = validIds.splice(fromIdx, 1);
       validIds.splice(toIdx, 0, moved);
       sl.song_ids = validIds;
-      renderLibrary();
+      renderLibrary({ preserveScroll: true });
       await persistSetlist({ ...sl, song_ids: validIds, updated_at: Date.now() });
       showToast('Setlist order saved');
     });
@@ -2943,14 +3141,14 @@
       if (!state.filterMode.startsWith('setlist:')) return;
       const setlistId = state.filterMode.slice(8);
       const sl = state.setlists.find(x => x.id === setlistId);
-      const firstId = (sl?.song_ids || []).find(id => state.songs.some(s => s.id === id));
+      const firstId = (sl?.song_ids || []).find(id => state.songById.has(id));
       if (firstId) openSongView(firstId, { setlistId });
     });
 
     // Stage Viewer Toolbar & Back controls
-    $('btn-back-library').addEventListener('click', closeSongView);
-    $('btn-end-back-library')?.addEventListener('click', closeSongView);
-    $('btn-gig-back-library')?.addEventListener('click', closeSongView);
+    $('btn-back-library').addEventListener('click', () => closeSongView());
+    $('btn-end-back-library')?.addEventListener('click', () => closeSongView());
+    $('btn-gig-back-library')?.addEventListener('click', () => closeSongView());
     $('btn-toggle-collection').addEventListener('click', () => {
       if (!state.currentSongId || !ensureLoggedIn()) return;
       const cur = getMemberSong(state.activeMemberId, state.currentSongId);
@@ -3165,7 +3363,7 @@
       if (!ctx) return false;
       const sl = state.setlists.find(x => x.id === ctx.setlistId);
       if (!sl) return false;
-      const validIds = (sl.song_ids || []).filter(id => state.songs.some(s => s.id === id));
+      const validIds = (sl.song_ids || []).filter(id => state.songById.has(id));
       const idx = validIds.indexOf(state.currentSongId);
       const nextIdx = idx + delta;
       const nextId = validIds[nextIdx];
@@ -3185,7 +3383,7 @@
       scroller.classList.remove('anim-next', 'anim-prev');
       void scroller.offsetWidth;
       scroller.classList.add(delta > 0 ? 'anim-next' : 'anim-prev');
-      const nextSong = state.songs.find(s => s.id === nextId);
+      const nextSong = state.songById.get(nextId);
       if (nextSong) {
         showToast(`${nextIdx + 1}/${validIds.length}: ${nextSong.title}`);
       }
