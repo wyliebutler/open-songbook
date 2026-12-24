@@ -11,13 +11,16 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-  <link rel="stylesheet" href="/css/styles.css?v=1.22.0" />
+  <link rel="stylesheet" href="/css/styles.css?v=1.22.1" />
 </head>
 <body>
   <div id="app" class="app-shell">
     <!-- Top Header -->
     <header class="topbar">
       <div class="topbar-left">
+        <button type="button" id="btn-back-library" class="pill-btn nav-back-btn topbar-back-btn" title="Back to song list">
+          ← Back to Songs
+        </button>
         <button id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="Open Library Menu" title="Library & Band Filters">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
@@ -26,7 +29,7 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <span class="brand-title" id="brand-title-text">OPEN</span>
-              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.22.0</span>
+              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.22.1</span>
             </div>
             <span class="brand-sub" id="brand-sub-text">SONGBOOK</span>
           </div>
@@ -166,9 +169,6 @@
           <!-- Compact Wrapping Stage Toolbar (collapsible secondary controls on portrait phones) -->
           <div id="stage-toolbar" class="stage-toolbar">
             <div class="stage-toolbar-group">
-              <button id="btn-back-library" class="pill-btn" title="Back to song list">
-                ← Songs
-              </button>
               <button id="btn-gig-mode" class="pill-btn accent-outline" title="Full Screen Stage View (maximize lyrics &amp; chords)">
                 ⛶ Full<span class="hide-xs">&nbsp;Screen</span>
               </button>
@@ -227,6 +227,7 @@
 
           <!-- Floating Minimal Controls when in Full Screen View -->
           <div id="gig-floating-bar" class="gig-floating-bar hidden">
+            <button type="button" id="btn-gig-back-library" class="gig-float-btn back-songs" title="Back to song list">← Songs</button>
             <button type="button" id="btn-gig-font-down" class="gig-float-btn" title="Smaller Text">A−</button>
             <button type="button" id="btn-gig-font-up" class="gig-float-btn" title="Larger Text">A+</button>
             <button id="btn-gig-scroll" class="gig-float-btn" title="Toggle Auto-Scroll">▶ Scroll</button>
@@ -265,6 +266,13 @@
 
             <!-- Rendered Song Sheet -->
             <article id="song-sheet" class="song-sheet"></article>
+
+            <!-- End-of-Song Quick Return -->
+            <div class="song-end-nav">
+              <button type="button" id="btn-end-back-library" class="pill-btn nav-back-btn">
+                ← Back to Songs
+              </button>
+            </div>
           </div>
 
           <!-- Setlist Gig Runner Bottom Bar -->
@@ -934,11 +942,11 @@ Rolling down the highway at the break of day..."></textarea>
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/js/brand-config.js?v=1.22.0"></script>
-  <script src="/js/chord-engine.js?v=1.22.0"></script>
-  <script src="/js/pdf-song-parser.js?v=1.22.0"></script>
-  <script src="/js/offline-db.js?v=1.22.0"></script>
-  <script src="/js/songwriter-editor.js?v=1.22.0"></script>
-  <script src="/js/app.js?v=1.22.0"></script>
+  <script src="/js/brand-config.js?v=1.22.1"></script>
+  <script src="/js/chord-engine.js?v=1.22.1"></script>
+  <script src="/js/pdf-song-parser.js?v=1.22.1"></script>
+  <script src="/js/offline-db.js?v=1.22.1"></script>
+  <script src="/js/songwriter-editor.js?v=1.22.1"></script>
+  <script src="/js/app.js?v=1.22.1"></script>
 </body>
 </html>

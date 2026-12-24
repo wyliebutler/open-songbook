@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.22.0';
+  const CLIENT_APP_VERSION = '1.22.1';
   const REHEARSAL_POLL_MS = 60000;
   const BRAND = window.SONGBOOK_BRAND || {
     appSlug: 'open-songbook',
@@ -959,6 +959,10 @@
     state.diagramVoicings = {};
     hideChordPopover();
 
+    const backLabel = setlistCtx ? '← Back to Setlist' : '← Back to Songs';
+    $('btn-back-library').textContent = backLabel;
+    $('btn-end-back-library').textContent = backLabel;
+    document.body.classList.add('song-open');
     $('view-library').classList.add('hidden');
     $('view-song').classList.remove('hidden');
     $('song-scroll-container').scrollTop = 0;
@@ -977,6 +981,7 @@
     state.currentSongId = null;
     state.activeSetlistContext = null;
 
+    document.body.classList.remove('song-open');
     $('view-song').classList.add('hidden');
     $('view-library').classList.remove('hidden');
     renderLibrary();
@@ -2942,8 +2947,10 @@
       if (firstId) openSongView(firstId, { setlistId });
     });
 
-    // Stage Viewer Toolbar controls
+    // Stage Viewer Toolbar & Back controls
     $('btn-back-library').addEventListener('click', closeSongView);
+    $('btn-end-back-library')?.addEventListener('click', closeSongView);
+    $('btn-gig-back-library')?.addEventListener('click', closeSongView);
     $('btn-toggle-collection').addEventListener('click', () => {
       if (!state.currentSongId || !ensureLoggedIn()) return;
       const cur = getMemberSong(state.activeMemberId, state.currentSongId);
