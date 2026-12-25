@@ -262,7 +262,7 @@ async function run() {
   await test('GET /healthz, First-Run Setup (when empty), and /api/auth/me confirm Admin & zero password_hash leaks', async () => {
     let r = await api('/healthz');
     assert.equal(r.status, 200);
-    assert.equal(r.json.appVersion, '1.24.0', 'Expected appVersion 1.24.0 handshake in /healthz');
+    assert.equal(r.json.appVersion, '1.24.1', 'Expected appVersion 1.24.1 handshake in /healthz');
 
     if (r.json.needsSetup) {
       const setupRes = await api('/api/setup', {
@@ -359,7 +359,7 @@ async function run() {
     assert.ok(css.includes('body.gig-mode'), 'Missing Gig Mode stylesheet rules');
     assert.ok(css.includes('@media (min-width: 640px)'), 'Missing 640px portrait tablet 2-Col media query');
     assert.ok(js.includes('enterGigMode') && js.includes('touchstart') && js.includes('touchend'), 'Missing Gig Mode or touch swipe handlers in app.js');
-    assert.ok(sw.includes('songbook-shell-v40'), 'Service worker cache version not bumped to v40');
+    assert.ok(sw.includes('songbook-shell-v41'), 'Service worker cache version not bumped to v41');
     assert.ok(html.includes('id="btn-stage-rec"') && html.includes('id="btn-gig-rec"') && js.includes('canUseStageRecorder') && js.includes('toggleStageRecording') && js.includes('audioBitsPerSecond: 16000') && js.includes('echoCancellation: false') && css.includes('.stage-rec-btn.recording'), 'Missing Admin-only Android 1-tap mono stage recorder');
     assert.ok(js.includes('safeHexColor') && js.includes('data-setlist-id="${escapeHtml(setlistId)}"') && js.includes('confirmModalCloseIfDirty') && css.includes('.sheet-stanza'), 'Missing v1.24.0 XSS escaping, hex color sanitizer, dirty-modal guard, or 2-column stanza grouping');
     assert.ok(html.includes('id="btn-end-back-library"') && html.includes('id="btn-gig-back-library"') && html.includes('mobile-menu-btn') && css.includes('nav-back-btn') && css.includes('body.song-open') && css.includes('.icon-btn.mobile-menu-btn') && css.includes('width: 48px'), 'Missing sky-blue back buttons or enlarged gold mobile lists menu button');
@@ -1251,7 +1251,7 @@ async function run() {
 
       const backupPayload = {
         app: 'open-songbook',
-        version: '1.24.0',
+        version: '1.24.1',
         duplicate_mode: 'create',
         members: [{ id: testUserA.id, username: testUserA.username, name: testUserA.name }],
         songs: [{

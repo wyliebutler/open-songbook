@@ -224,7 +224,7 @@ volumes:
   songbook-data:
 ```
 
-> **Prefer a host folder bind mount (`./data:/app/data`) instead of a Docker named volume?** Pre-create the folder owned by UID `1000` (`node`) before starting: `mkdir -p data && sudo chown 1000:1000 data`.
+> **Prefer a host folder bind mount (`./data:/app/data`) instead of a Docker named volume?** The container entrypoint automatically fixes `/app/data` ownership for `PUID` / `PGID` (defaults to `1000:1000`) and drops privileges before launching Node.js.
 
 ### Option B: Clone & Build Locally from Source
 
@@ -317,6 +317,7 @@ Copy [`.env.example`](./.env.example) if desired, or pass environment variables 
 | `HOST` | `0.0.0.0` | Network interface to bind |
 | `PORT` | `3000` | HTTP listen port |
 | `DATA_DIR` | `./data` (`/app/data` in Docker) | Directory containing `songbook.sqlite` |
+| `PUID` / `PGID` | `1000` / `1000` | User/group ID the container drops privileges to after initializing `/app/data` ownership (e.g. `99` / `100` on NAS hosts) |
 | `BAND_NAME` | `Open Songbook` | Initial songbook/band name (overridden once changed in Setup Wizard or Admin Settings) |
 | `EMERGENCY_STAGE_PASSWORD` | *(unset)* | Optional backup offline unlock password; converted on startup into a salted SHA-256 verifier in `app_meta` |
 
