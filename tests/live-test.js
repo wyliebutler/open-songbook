@@ -262,7 +262,7 @@ async function run() {
   await test('GET /healthz, First-Run Setup (when empty), and /api/auth/me confirm Admin & zero password_hash leaks', async () => {
     let r = await api('/healthz');
     assert.equal(r.status, 200);
-    assert.equal(r.json.appVersion, '1.22.6', 'Expected appVersion 1.22.6 handshake in /healthz');
+    assert.equal(r.json.appVersion, '1.23.0', 'Expected appVersion 1.23.0 handshake in /healthz');
 
     if (r.json.needsSetup) {
       const setupRes = await api('/api/setup', {
@@ -358,7 +358,8 @@ async function run() {
     assert.ok(css.includes('body.gig-mode'), 'Missing Gig Mode stylesheet rules');
     assert.ok(css.includes('@media (min-width: 640px)'), 'Missing 640px portrait tablet 2-Col media query');
     assert.ok(js.includes('enterGigMode') && js.includes('touchstart') && js.includes('touchend'), 'Missing Gig Mode or touch swipe handlers in app.js');
-    assert.ok(sw.includes('songbook-shell-v38'), 'Service worker cache version not bumped to v38');
+    assert.ok(sw.includes('songbook-shell-v39'), 'Service worker cache version not bumped to v39');
+    assert.ok(html.includes('id="btn-stage-rec"') && html.includes('id="btn-gig-rec"') && js.includes('canUseStageRecorder') && js.includes('toggleStageRecording') && js.includes('audioBitsPerSecond: 16000') && js.includes('echoCancellation: false') && css.includes('.stage-rec-btn.recording'), 'Missing Admin-only Android 1-tap mono stage recorder');
     assert.ok(html.includes('id="btn-end-back-library"') && html.includes('id="btn-gig-back-library"') && html.includes('mobile-menu-btn') && css.includes('nav-back-btn') && css.includes('body.song-open') && css.includes('.icon-btn.mobile-menu-btn') && css.includes('width: 48px'), 'Missing sky-blue back buttons or enlarged gold mobile lists menu button');
     assert.ok(html.includes('id="ug-peek-view"') && html.includes('id="ug-peek-versions"') && js.includes('openCatalogPeek') && css.includes('.ug-ver-pill'), 'Missing Peek chart preview overlay or 1-tap version switcher UI');
     assert.ok(js.includes('pauseAutoScrollByTap') && js.includes('autoScrollTapPaused') && css.includes('.scroll-play.tap-paused'), 'Missing armed stage tap-to-pause / tap-to-resume auto-scroll brake');

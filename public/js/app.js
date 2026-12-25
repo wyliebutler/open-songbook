@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.22.6';
+  const CLIENT_APP_VERSION = '1.23.0';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -136,6 +136,15 @@
     autoScrollRaf: null,
     autoScrollAccum: 0,
     autoScrollLastTs: 0,
+    stageRecorder: null,
+    stageRecStream: null,
+    stageRecChunks: [],
+    stageRecTimer: null,
+    stageRecStartedAt: 0,
+    stageRecSongTitle: '',
+    stageRecMime: '',
+    stageRecStarting: false,
+    stageRecDiscard: false,
     wakeLockSentinel: null,
     deferredInstallPrompt: null,
     editingSetlistSongIds: [],
@@ -224,10 +233,14 @@
   }
 
   function clearLocalAuth() {
+    if (state.stageRecorder && state.stageRecorder.state !== 'inactive') {
+      stopStageRecording(false);
+    }
     state.authToken = '';
     state.authMember = null;
     localStorage.removeItem(sKey('auth_token'));
     localStorage.removeItem(sKey('auth_member'));
+    syncStageRecorderButtons();
   }
 
   function applyBandBranding(bandName) {
@@ -1186,6 +1199,8 @@
 
     if (!state.currentSongId) {
       state.libraryScrollTop = $('view-library').scrollTop || 0;
+    } else if (state.currentSongId !== songId && state.stageRecorder && state.stageRecorder.state !== 'inactive') {
+      stopStageRecording(true);
     }
 
     stopAutoScroll();
@@ -1211,6 +1226,9 @@
 
   function closeSongView(opts = null) {
     const skipLibraryRender = Boolean(opts && opts.skipLibraryRender);
+    if (state.stageRecorder && state.stageRecorder.state !== 'inactive') {
+      stopStageRecording(true);
+    }
     exitGigMode();
     stopAutoScroll();
     releaseWakeLock();
@@ -1334,6 +1352,7 @@
     $('btn-edit-current-song').classList.remove('hidden');
     $('btn-edit-current-song').textContent = ghostViewingBandSong ? '⧉ Save Copy' : '✎ Edit';
     $('btn-share-song').classList.toggle('hidden', !isAdmin());
+    syncStageRecorderButtons();
 
     renderStageOwnerPills(song);
 
@@ -1646,6 +1665,222 @@
         showToast('Auto-scroll stopped');
       }
     });
+  }
+
+  // ==========================================================================
+  // ADMIN-ONLY ANDROID 1-TAP MONO STAGE RECORDER (0 DB / 0 Server Footprint)
+  // ==========================================================================
+  function isAndroidStageDevice() {
+    const ua = navigator.userAgent || '';
+    return /\bAndroid\b/i.test(ua) && !/\b(iPad|iPhone|iPod)\b/i.test(ua);
+  }
+
+  function canUseStageRecorder() {
+    return Boolean(
+      isAdmin() &&
+      isAndroidStageDevice() &&
+      typeof window.MediaRecorder !== 'undefined' &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === 'function'
+    );
+  }
+
+  function formatRecElapsed(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const ss = String(totalSec % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  function syncStageRecorderButtons() {
+    const allowed = canUseStageRecorder();
+    const isRec = Boolean(state.stageRecorder && state.stageRecorder.state !== 'inactive');
+    const label = isRec ? `■ ${formatRecElapsed(Date.now() - state.stageRecStartedAt)}` : '● Rec';
+    for (const id of ['btn-stage-rec', 'btn-gig-rec']) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.classList.toggle('hidden', !allowed && !isRec);
+      btn.classList.toggle('recording', isRec);
+      btn.textContent = label;
+    }
+  }
+
+  function releaseStageRecorderStream() {
+    clearInterval(state.stageRecTimer);
+    state.stageRecTimer = null;
+    if (state.stageRecStream) {
+      for (const tr of state.stageRecStream.getTracks()) {
+        try { tr.stop(); } catch {}
+      }
+      state.stageRecStream = null;
+    }
+  }
+
+  function saveStageRecordingBlob(blob, songTitle, mimeType) {
+    if (!blob || blob.size === 0) return;
+    const ext = /ogg/i.test(mimeType) ? 'ogg' : (/mp4|aac/i.test(mimeType) ? 'm4a' : 'webm');
+    const cleanTitle = String(songTitle || 'Stage-Song')
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'Stage-Song';
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+    const filename = `${cleanTitle}_${stamp}.${ext}`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.style.display = 'none';
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    const kb = Math.max(1, Math.round(blob.size / 1024));
+    showToast(`Saved ${filename} (${kb} KB)`);
+  }
+
+  function stopStageRecording(saveFile = true) {
+    state.stageRecDiscard = !saveFile;
+    const rec = state.stageRecorder;
+    if (rec && rec.state !== 'inactive') {
+      try {
+        rec.stop();
+      } catch {
+        state.stageRecorder = null;
+        state.stageRecChunks.length = 0;
+        releaseStageRecorderStream();
+        syncStageRecorderButtons();
+      }
+    } else {
+      state.stageRecorder = null;
+      state.stageRecChunks.length = 0;
+      releaseStageRecorderStream();
+      syncStageRecorderButtons();
+    }
+  }
+
+  async function startStageRecording() {
+    if (state.stageRecStarting || !canUseStageRecorder()) return;
+    state.stageRecStarting = true;
+    try {
+      const rawMusicAudio = {
+        channelCount: 1,
+        sampleRate: 16000,
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      };
+
+      let stream = await navigator.mediaDevices.getUserMedia({ audio: rawMusicAudio });
+
+      // Prefer an external USB or Wired TRRS/Aux input if connected; otherwise stay on Tablet Mic
+      if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const extInput = devices.find(d =>
+            d.kind === 'audioinput' &&
+            d.deviceId &&
+            /\b(usb|wired|headset|external|line|aux|interface)\b/i.test(d.label || '') &&
+            !/\bbluetooth\b/i.test(d.label || '')
+          );
+          const curTrack = stream.getAudioTracks()[0];
+          const curDevId = curTrack && curTrack.getSettings ? curTrack.getSettings().deviceId : '';
+          if (extInput && extInput.deviceId !== curDevId && !/\b(usb|wired|headset|external|line|aux|interface)\b/i.test(curTrack?.label || '')) {
+            try {
+              const extStream = await navigator.mediaDevices.getUserMedia({
+                audio: { ...rawMusicAudio, deviceId: { exact: extInput.deviceId } }
+              });
+              for (const t of stream.getTracks()) { try { t.stop(); } catch {} }
+              stream = extStream;
+            } catch {
+              // Keep active internal tablet mic stream on any constraint error
+            }
+          }
+        } catch {}
+      }
+
+      const activeTrack = stream.getAudioTracks()[0];
+      const trackLabel = String(activeTrack?.label || '');
+      const sourceName = /\b(usb|interface)\b/i.test(trackLabel)
+        ? 'USB Audio'
+        : (/\b(wired|headset|external|line|aux)\b/i.test(trackLabel) ? 'Wired Aux / Headset' : 'Tablet Mic');
+
+      const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'];
+      const mimeType = (typeof MediaRecorder.isTypeSupported === 'function'
+        ? candidates.find(t => MediaRecorder.isTypeSupported(t))
+        : '') || '';
+
+      const recOpts = { audioBitsPerSecond: 16000 };
+      if (mimeType) recOpts.mimeType = mimeType;
+
+      const song = state.songById.get(state.currentSongId) || state.songs.find(s => s.id === state.currentSongId);
+      state.stageRecSongTitle = song?.title || 'Stage-Song';
+      state.stageRecMime = mimeType || 'audio/webm';
+      state.stageRecChunks = [];
+      state.stageRecDiscard = false;
+      state.stageRecStream = stream;
+
+      const recorder = new MediaRecorder(stream, recOpts);
+      state.stageRecorder = recorder;
+      state.stageRecStartedAt = Date.now();
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0 && !state.stageRecDiscard) {
+          state.stageRecChunks.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const shouldSave = !state.stageRecDiscard && state.stageRecChunks.length > 0;
+        const finalMime = recorder.mimeType || state.stageRecMime || 'audio/webm';
+        const titleSnap = state.stageRecSongTitle;
+        const blob = shouldSave ? new Blob(state.stageRecChunks, { type: finalMime }) : null;
+        state.stageRecChunks.length = 0;
+        state.stageRecorder = null;
+        releaseStageRecorderStream();
+        syncStageRecorderButtons();
+        if (blob) saveStageRecordingBlob(blob, titleSnap, finalMime);
+      };
+
+      if (activeTrack) {
+        activeTrack.addEventListener('ended', () => {
+          if (state.stageRecorder === recorder && recorder.state !== 'inactive') {
+            stopStageRecording(true);
+          }
+        }, { once: true });
+      }
+
+      recorder.start(1000);
+      syncStageRecorderButtons();
+      state.stageRecTimer = setInterval(() => {
+        if (!state.stageRecorder || state.stageRecorder.state === 'inactive') {
+          clearInterval(state.stageRecTimer);
+          state.stageRecTimer = null;
+          return;
+        }
+        syncStageRecorderButtons();
+      }, 1000);
+
+      if (state.gigMode) scheduleGigBarDim();
+      showToast(`● Recording (${sourceName})`);
+    } catch (err) {
+      releaseStageRecorderStream();
+      state.stageRecorder = null;
+      state.stageRecChunks.length = 0;
+      syncStageRecorderButtons();
+      showToast(`Recorder unavailable: ${err && err.name === 'NotAllowedError' ? 'Microphone permission denied' : 'No audio input found'}`);
+    } finally {
+      state.stageRecStarting = false;
+    }
+  }
+
+  function toggleStageRecording() {
+    if (state.stageRecorder && state.stageRecorder.state !== 'inactive') {
+      stopStageRecording(true);
+    } else {
+      startStageRecording();
+    }
   }
 
   // Fullscreen Gig / Zen Mode (Phone & Tablet 95% screen real estate)
@@ -3386,6 +3621,8 @@
       if (state.autoScrollActive) stopAutoScroll(false);
       else startAutoScroll(false);
     });
+    $('btn-stage-rec')?.addEventListener('click', () => toggleStageRecording());
+    $('btn-gig-rec')?.addEventListener('click', () => toggleStageRecording());
     $('btn-speed-down').addEventListener('click', () => {
       if (!state.currentSongId) return;
       const cur = getMemberSong(state.activeMemberId, state.currentSongId);
