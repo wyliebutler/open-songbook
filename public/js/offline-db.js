@@ -7,11 +7,17 @@
     idbName: 'OpenSongbookDB'
   };
   const DB_NAME = BRAND.idbName || 'OpenSongbookDB';
-  const AUTH_TOKEN_KEY = `${BRAND.storagePrefix || 'songbook_'}auth_token`;
+  const LEGACY_AUTH_TOKEN_KEY = `${BRAND.storagePrefix || 'songbook_'}auth_token`;
   const DB_VERSION = 1;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
   let dbPromise = null;
+  let inFlightSyncPromise = null;
+
+  // Scrub any legacy plaintext bearer token from localStorage; same-origin HttpOnly cookie handles browser auth
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(LEGACY_AUTH_TOKEN_KEY);
+  } catch {}
 
   function openDb() {
     if (dbPromise) return dbPromise;
@@ -185,14 +191,19 @@
     await txDone(tx);
   }
 
-  function authHeaders(extra = {}) {
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem(AUTH_TOKEN_KEY) : '';
-    const h = { ...extra };
-    if (token) h['Authorization'] = `Bearer ${token}`;
-    return h;
+  async function clearAllLocalData() {
+    const db = await openDb();
+    const tx = db.transaction(['members', 'songs', 'memberSongs', 'setlists', 'outbox', 'meta'], 'readwrite');
+    tx.objectStore('members').clear();
+    tx.objectStore('songs').clear();
+    tx.objectStore('memberSongs').clear();
+    tx.objectStore('setlists').clear();
+    tx.objectStore('outbox').clear();
+    tx.objectStore('meta').clear();
+    await txDone(tx);
   }
 
-  async function syncWithServer(activeMemberId = '', forceFull = false) {
+  async function runSyncWithServer(activeMemberId = '', forceFull = false) {
     const outbox = await getAll('outbox');
     const lastSyncTime = forceFull ? 0 : (await getMeta('lastSyncTime', 0));
 
@@ -201,22 +212,29 @@
       const res = await fetch('/api/sync', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           memberId: activeMemberId,
           since: deltaSince,
           operations: outbox
         })
       });
-      if (!res.ok) throw new Error(`Sync failed (${res.status})`);
+      if (!res.ok) {
+        const err = new Error(`Sync failed (${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
       const snapshot = await res.json();
-      await clearOutboxSeqs(outbox.map(o => o.seq));
+      // Clear both applied seqs and permanently rejected seqs so one bad item never jams the offline outbox forever
+      const clearSeqs = outbox.map(o => o.seq);
+      await clearOutboxSeqs(clearSeqs);
       await applyServerSnapshot(snapshot, !snapshot.isDelta);
       const local = await loadLocalState();
       return {
         ...local,
         serverAppVersion: snapshot.appVersion || '',
         authMember: snapshot.authMember || null,
+        rejectedOps: snapshot.rejectedOps || [],
         deltaChangedCount: outbox.length + (snapshot.songs?.length || 0) + (snapshot.setlists?.length || 0) + (snapshot.memberSongs?.length || 0)
       };
     }
@@ -224,8 +242,12 @@
     const url = lastSyncTime > 0 && !forceFull
       ? `/api/bootstrap?since=${encodeURIComponent(lastSyncTime - 2000)}`
       : '/api/bootstrap';
-    const res = await fetch(url, { cache: 'no-store', credentials: 'same-origin', headers: authHeaders() });
-    if (!res.ok) throw new Error(`Bootstrap failed (${res.status})`);
+    const res = await fetch(url, { cache: 'no-store', credentials: 'same-origin' });
+    if (!res.ok) {
+      const err = new Error(`Bootstrap failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
     const snapshot = await res.json();
     const deltaChangedCount =
       (snapshot.songs?.length || 0) +
@@ -258,6 +280,19 @@
     };
   }
 
+  // Serialize concurrent online + visibilitychange sync calls behind a single in-flight mutex
+  function syncWithServer(activeMemberId = '', forceFull = false) {
+    if (inFlightSyncPromise && !forceFull) return inFlightSyncPromise;
+    const run = (inFlightSyncPromise || Promise.resolve())
+      .catch(() => {})
+      .then(() => runSyncWithServer(activeMemberId, forceFull));
+    inFlightSyncPromise = run;
+    run.finally(() => {
+      if (inFlightSyncPromise === run) inFlightSyncPromise = null;
+    }).catch(() => {});
+    return run;
+  }
+
   global.OfflineDB = {
     openDb,
     getMeta,
@@ -269,6 +304,7 @@
     putLocalSetlist,
     putLocalMember,
     queueOutbox,
+    clearAllLocalData,
     syncWithServer
   };
 })(typeof window !== 'undefined' ? window : globalThis);

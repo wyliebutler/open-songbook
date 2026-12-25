@@ -7,7 +7,9 @@ WORKDIR /app
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    OMP_THREAD_LIMIT=1 \
+    NODE_OPTIONS="--max-old-space-size=256"
 
 COPY package.json server.js seed-data.js ./
 COPY public ./public

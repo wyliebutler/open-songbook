@@ -206,7 +206,7 @@ services:
       - "3000:3000"
     read_only: true
     tmpfs:
-      - /tmp:size=64m,mode=1777
+      - /tmp:size=96m,mode=1777
     mem_limit: 384m
     memswap_limit: 384m
     pids_limit: 64
@@ -218,8 +218,13 @@ services:
       - PORT=3000
       - DATA_DIR=/app/data
     volumes:
-      - ./data:/app/data
+      - songbook-data:/app/data
+
+volumes:
+  songbook-data:
 ```
+
+> **Prefer a host folder bind mount (`./data:/app/data`) instead of a Docker named volume?** Pre-create the folder owned by UID `1000` (`node`) before starting: `mkdir -p data && sudo chown 1000:1000 data`.
 
 ### Option B: Clone & Build Locally from Source
 
@@ -404,7 +409,7 @@ The chord parser & transposer automatically recognizes and normalizes all major 
 
 ## Testing & Development
 
-Run the complete 26-test unit + live E2E verification suite in one command (requires Node.js `>= 22.5.0`):
+Run the complete 28-test unit + live E2E verification suite in one command (requires Node.js `>= 22.5.0`):
 
 ```bash
 npm test

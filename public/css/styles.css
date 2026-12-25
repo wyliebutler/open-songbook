@@ -15,7 +15,7 @@
   --border-subtle: #18233c;
   --text-main: #f1f5f9;
   --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-dim: #7c8ea6;
   --accent: #f59e0b;
   --accent-bright: #fbbf24;
   --accent-bg: rgba(245, 158, 11, 0.14);
@@ -23,7 +23,7 @@
   --chord-bg: rgba(251, 191, 36, 0.11);
   --section-color: #38bdf8;
   --success: #10b981;
-  --danger: #ef4444;
+  --danger: #f87171;
   --shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
 }
 
@@ -279,6 +279,10 @@ textarea {
 
 .pill-btn.primary:hover {
   background: var(--accent-bright);
+}
+
+[data-theme="light"] .pill-btn.primary:hover {
+  color: #ffffff;
 }
 
 .pill-btn.accent-outline {
@@ -1139,12 +1143,16 @@ body.song-open #brand-home {
 .control-cluster {
   display: inline-flex;
   align-items: center;
-  height: 36px;
+  height: 38px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: 9px;
   padding: 0 3px;
   gap: 2px;
+}
+
+.scroll-cluster.active-scroll .stage-secondary-ctrl {
+  display: inline-flex !important;
 }
 
 .cluster-label {
@@ -1155,7 +1163,7 @@ body.song-open #brand-home {
 }
 
 .cluster-val {
-  min-width: 26px;
+  min-width: 28px;
   text-align: center;
   font-size: 12.5px;
   font-weight: 800;
@@ -1163,9 +1171,9 @@ body.song-open #brand-home {
 }
 
 .cluster-btn {
-  height: 28px;
-  min-width: 28px;
-  padding: 0 7px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -1430,6 +1438,11 @@ body.song-open #brand-home {
   max-width: 1380px;
   column-count: 2;
   column-gap: 36px;
+}
+
+.sheet-stanza {
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
 }
 
 .sheet-section {

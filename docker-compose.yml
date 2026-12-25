@@ -10,7 +10,7 @@ services:
       - "3000:3000"
     read_only: true
     tmpfs:
-      - /tmp:size=64m,mode=1777
+      - /tmp:size=96m,mode=1777
     mem_limit: 384m
     memswap_limit: 384m
     pids_limit: 64
@@ -30,4 +30,9 @@ services:
       # - BAND_NAME=Midnight Ramblers
       # - EMERGENCY_STAGE_PASSWORD=change-me
     volumes:
-      - ./data:/app/data
+      - songbook-data:/app/data
+      # Optional host folder bind mount instead of named volume (run: mkdir -p data && sudo chown 1000:1000 data):
+      # - ./data:/app/data
+
+volumes:
+  songbook-data:

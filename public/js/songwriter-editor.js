@@ -782,28 +782,19 @@
       const lyrId = e.target.getAttribute('data-lyric-input');
       if (lyrId) {
         const ln = st.lines.find(l => l.id === lyrId);
-        if (ln) {
-          ln.text = e.target.value;
-          syncToRawTextarea();
-        }
+        if (ln) ln.text = e.target.value;
         return;
       }
       const secId = e.target.getAttribute('data-section-input');
       if (secId) {
         const ln = st.lines.find(l => l.id === secId);
-        if (ln) {
-          ln.label = e.target.value;
-          syncToRawTextarea();
-        }
+        if (ln) ln.label = e.target.value;
         return;
       }
       const tabId = e.target.getAttribute('data-tab-input');
       if (tabId) {
         const ln = st.lines.find(l => l.id === tabId);
-        if (ln) {
-          ln.text = e.target.value;
-          syncToRawTextarea();
-        }
+        if (ln) ln.text = e.target.value;
       }
     });
 
@@ -834,9 +825,33 @@
       }
     });
 
-    // Keyboard arrow nudging & Delete when a placed chord pill is selected
+    // Keyboard Escape (deselect chord / close paste drawer without killing modal!) + Arrow nudging & Delete
     document.addEventListener('keydown', (e) => {
-      if (modal.classList.contains('hidden') || st.mode !== 'visual' || !st.selectedChord) return;
+      if (modal.classList.contains('hidden') || st.mode !== 'visual') return;
+      if (e.key === 'Escape') {
+        if (st.spotCursor) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          st.spotCursor = null;
+          renderAll();
+          return;
+        }
+        if (st.selectedChord) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          st.selectedChord = null;
+          renderAll();
+          return;
+        }
+        if (st.showPasteBox) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          st.showPasteBox = false;
+          renderPasteDrawer();
+          return;
+        }
+      }
+      if (!st.selectedChord) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -850,7 +865,7 @@
         e.preventDefault();
         deleteSelectedChord();
       }
-    });
+    }, true);
   }
 
   global.SongwriterStudio = {

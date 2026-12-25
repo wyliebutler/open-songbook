@@ -765,7 +765,10 @@
     const movable = generateMovableVoicings(rootSemi, quality);
     movable.forEach(pushUnique);
 
-    if (VOICING_MEMO.size > 300) VOICING_MEMO.clear();
+    if (VOICING_MEMO.size >= 350) {
+      const oldest = VOICING_MEMO.keys().next().value;
+      if (oldest !== undefined) VOICING_MEMO.delete(oldest);
+    }
     VOICING_MEMO.set(clean, results);
     return results;
   }
@@ -875,7 +878,10 @@
     }
 
     svg += `</svg>`;
-    if (SVG_MEMO.size > 400) SVG_MEMO.clear();
+    if (SVG_MEMO.size >= 450) {
+      const oldest = SVG_MEMO.keys().next().value;
+      if (oldest !== undefined) SVG_MEMO.delete(oldest);
+    }
     SVG_MEMO.set(cacheKey, svg);
     return svg;
   }
@@ -885,7 +891,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   // ============================================================================

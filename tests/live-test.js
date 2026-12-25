@@ -262,7 +262,7 @@ async function run() {
   await test('GET /healthz, First-Run Setup (when empty), and /api/auth/me confirm Admin & zero password_hash leaks', async () => {
     let r = await api('/healthz');
     assert.equal(r.status, 200);
-    assert.equal(r.json.appVersion, '1.23.0', 'Expected appVersion 1.23.0 handshake in /healthz');
+    assert.equal(r.json.appVersion, '1.24.0', 'Expected appVersion 1.24.0 handshake in /healthz');
 
     if (r.json.needsSetup) {
       const setupRes = await api('/api/setup', {
@@ -327,6 +327,7 @@ async function run() {
       ['/sw.js', 'application/javascript'],
       ['/css/styles.css', 'text/css'],
       ['/js/brand-config.js', 'application/javascript'],
+      ['/js/guide.js', 'application/javascript'],
       ['/js/chord-engine.js', 'application/javascript'],
       ['/js/pdf-song-parser.js', 'application/javascript'],
       ['/vendor/pdfjs/pdf.min.mjs', 'application/javascript'],
@@ -358,8 +359,9 @@ async function run() {
     assert.ok(css.includes('body.gig-mode'), 'Missing Gig Mode stylesheet rules');
     assert.ok(css.includes('@media (min-width: 640px)'), 'Missing 640px portrait tablet 2-Col media query');
     assert.ok(js.includes('enterGigMode') && js.includes('touchstart') && js.includes('touchend'), 'Missing Gig Mode or touch swipe handlers in app.js');
-    assert.ok(sw.includes('songbook-shell-v39'), 'Service worker cache version not bumped to v39');
+    assert.ok(sw.includes('songbook-shell-v40'), 'Service worker cache version not bumped to v40');
     assert.ok(html.includes('id="btn-stage-rec"') && html.includes('id="btn-gig-rec"') && js.includes('canUseStageRecorder') && js.includes('toggleStageRecording') && js.includes('audioBitsPerSecond: 16000') && js.includes('echoCancellation: false') && css.includes('.stage-rec-btn.recording'), 'Missing Admin-only Android 1-tap mono stage recorder');
+    assert.ok(js.includes('safeHexColor') && js.includes('data-setlist-id="${escapeHtml(setlistId)}"') && js.includes('confirmModalCloseIfDirty') && css.includes('.sheet-stanza'), 'Missing v1.24.0 XSS escaping, hex color sanitizer, dirty-modal guard, or 2-column stanza grouping');
     assert.ok(html.includes('id="btn-end-back-library"') && html.includes('id="btn-gig-back-library"') && html.includes('mobile-menu-btn') && css.includes('nav-back-btn') && css.includes('body.song-open') && css.includes('.icon-btn.mobile-menu-btn') && css.includes('width: 48px'), 'Missing sky-blue back buttons or enlarged gold mobile lists menu button');
     assert.ok(html.includes('id="ug-peek-view"') && html.includes('id="ug-peek-versions"') && js.includes('openCatalogPeek') && css.includes('.ug-ver-pill'), 'Missing Peek chart preview overlay or 1-tap version switcher UI');
     assert.ok(js.includes('pauseAutoScrollByTap') && js.includes('autoScrollTapPaused') && css.includes('.scroll-play.tap-paused'), 'Missing armed stage tap-to-pause / tap-to-resume auto-scroll brake');
@@ -1133,12 +1135,190 @@ async function run() {
         assert.ok(!bandSnapAfter.json.songs.some(s => s.id === ghostSongId), 'Regular bandmate must NOT see Ghost user songs');
         assert.ok(!bandSnapAfter.json.setlists.some(sl => sl.id === ghostSetlistId), 'Regular bandmate must NOT see Ghost user setlists');
         assert.ok(!bandSnapAfter.json.memberSongs.some(ms => ms.member_id === ghostUser.id), 'Regular bandmate must NOT see Ghost avatar/memberSongs');
+
+        // 7. Ghost user /api/auth/me NEVER receives emergencyVerifier, and Ghost cannot overwrite Band song via POST /api/songs with existing id
+        const ghostMe = await api('/api/auth/me', { token: ghostToken });
+        assert.equal(ghostMe.json.emergencyVerifier, null, 'Ghost users must never receive emergencyVerifier');
+        const ghostOverwriteAttempt = await api('/api/songs', {
+          method: 'POST',
+          token: ghostToken,
+          body: JSON.stringify({ id: createdSongId, title: 'Ghost Overwrite', content: 'Hacked' })
+        });
+        assert.equal(ghostOverwriteAttempt.status, 403, 'Ghost user must be blocked from overwriting band song via POST /api/songs');
       } finally {
         if (ghostSetlistId) await api(`/api/setlists/${encodeURIComponent(ghostSetlistId)}`, { method: 'DELETE', token: ADMIN_TOKEN });
         if (ghostSongId) {
           await api(`/api/songs/${encodeURIComponent(ghostSongId)}`, { method: 'DELETE', token: ADMIN_TOKEN });
         }
         await api(`/api/members/${encodeURIComponent(ghostUser.id)}`, { method: 'DELETE', token: ADMIN_TOKEN });
+      }
+    });
+
+    await test('Security Hardening: CSP, CSRF, ID/Color Sanitization, Private Setlists & Sync Authz Parity', async () => {
+      // 1. Strict Content-Security-Policy on HTML documents & zero inline scripts in guide.html
+      const rootRes = await fetch(`${BASE_URL}/`);
+      const csp = rootRes.headers.get('content-security-policy') || '';
+      assert.ok(csp.includes("script-src 'self'"), 'Missing strict script-src self CSP header');
+      const guideTxt = await (await fetch(`${BASE_URL}/guide.html`)).text();
+      assert.ok(!guideTxt.includes('onclick='), 'guide.html must not contain inline onclick handlers under strict CSP');
+
+      // 2. Cross-origin CSRF & non-JSON Content-Type guards
+      const csrfRes = await fetch(`${BASE_URL}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'Origin': 'https://evil.example.com' }
+      });
+      assert.equal(csrfRes.status, 403, 'Cross-origin POST without Bearer token must be rejected with 403');
+
+      const badCtRes = await fetch(`${BASE_URL}/api/sync`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${userAToken}`, 'Content-Type': 'text/plain' },
+        body: '{"operations":[]}'
+      });
+      assert.equal(badCtRes.status, 415, 'Non-JSON Content-Type POST must be rejected with 415');
+
+      // 3. CSS style injection in avatar_color sanitized to #f59e0b & key-stretched emergencyVerifier >= 25000 rounds
+      const cssInj = await api(`/api/members/${encodeURIComponent(testUserA.id)}`, {
+        method: 'PUT',
+        token: userAToken,
+        body: JSON.stringify({ avatar_color: '#000;background:url(//evil.co)' })
+      });
+      assert.equal(cssInj.status, 200);
+      assert.equal(cssInj.json.member.avatar_color, '#f59e0b');
+
+      const adminMe = await api('/api/auth/me', { token: ADMIN_TOKEN });
+      if (adminMe.json.emergencyVerifier) {
+        assert.ok((adminMe.json.emergencyVerifier.rounds || 1) >= 25000, 'Expected >=25000 iterated SHA-256 rounds on emergencyVerifier');
+      }
+
+      // 4. Non-creator Bandmate (User B) cannot delete User A's song via deleted:true in PUT /api/songs or POST /api/sync, nor poison updated_at
+      const sneakyWipe = await api('/api/sync', {
+        method: 'POST',
+        token: userBToken,
+        body: JSON.stringify({
+          operations: [
+            { seq: 1, type: 'upsert_song', payload: { id: createdSongId, title: '__E2E_TEST_SONG_MIDNIGHT_HIGHWAY__', content: '[Verse]\n[ch]G[/ch] Safe lyrics', deleted: true, updated_at: 9007199254740991 } }
+          ]
+        })
+      });
+      assert.equal(sneakyWipe.status, 200);
+      const afterCheck = (await api('/api/songs', { token: userAToken })).json.songs.find(s => s.id === createdSongId);
+      assert.ok(afterCheck && !afterCheck.deleted && afterCheck.content.includes('Safe lyrics'), 'upsert_song must never soft-delete songs via deleted:true');
+      assert.ok(afterCheck.updated_at < Date.now() + 10000, 'Server must ignore far-future client updated_at');
+
+      // 5. Malicious setlist ID is sanitized & User A's private personal setlist cannot be edited or deleted by User B
+      const privSlRes = await api('/api/setlists', {
+        method: 'POST',
+        token: userAToken,
+        body: JSON.stringify({ id: 'set"><img src=x onerror=1>', name: '__E2E_Private_UserA_Set__', is_shared: false, song_ids: [createdSongId] })
+      });
+      assert.equal(privSlRes.status, 201);
+      const privSl = privSlRes.json.setlist;
+      assert.match(privSl.id, /^[a-zA-Z0-9_-]+$/, 'Setlist ID must be strictly alphanumeric/safe');
+      try {
+        const bEditPriv = await api(`/api/setlists/${encodeURIComponent(privSl.id)}`, {
+          method: 'PUT',
+          token: userBToken,
+          body: JSON.stringify({ is_shared: true, name: 'Stolen Private Setlist' })
+        });
+        assert.equal(bEditPriv.status, 403, 'Bandmate B must not edit Bandmate A private personal setlist');
+
+        const bDelPriv = await api(`/api/setlists/${encodeURIComponent(privSl.id)}`, {
+          method: 'DELETE',
+          token: userBToken
+        });
+        assert.equal(bDelPriv.status, 403, 'Bandmate B must not delete Bandmate A private personal setlist');
+      } finally {
+        await api(`/api/setlists/${encodeURIComponent(privSl.id)}`, { method: 'DELETE', token: userAToken });
+      }
+    });
+
+    await test('Lossless Full JSON Backup & Restore preserves 6-string riff [tab] blocks, setlists & per-member keys/notes', async () => {
+      const riffContent = [
+        '[Intro]',
+        '[tab]',
+        'e|-------3-------0---|',
+        'B|-----0---0---1---1-|',
+        'G|---0-------0-------|',
+        'D|-------------------|',
+        'A|-----------3-------|',
+        'E|-3-----------------|',
+        '[/tab]',
+        '',
+        '[Verse 1]',
+        '[ch]G[/ch]                 [ch]C[/ch]        [ch]G[/ch]',
+        'Original studio riff stays intact on restore'
+      ].join('\n');
+
+      const backupPayload = {
+        app: 'open-songbook',
+        version: '1.24.0',
+        duplicate_mode: 'create',
+        members: [{ id: testUserA.id, username: testUserA.username, name: testUserA.name }],
+        songs: [{
+          id: 'song_e2e_backup_riff',
+          title: '__E2E_Backup_Riff_Original__',
+          artist: 'Studio Original',
+          original_key: 'G',
+          capo: 0,
+          tempo: 112,
+          tags: ['Original', 'Fingerstyle'],
+          content: riffContent,
+          created_by: testUserA.id
+        }],
+        memberSongs: [{
+          member_id: testUserA.id,
+          song_id: 'song_e2e_backup_riff',
+          in_collection: true,
+          transpose: -2,
+          capo_override: 4,
+          prefer_flats: true,
+          scroll_speed: 1.75,
+          font_size: 21,
+          two_columns: true,
+          personal_notes: 'Capo 4 fingerpick intro; harmony on verse 2'
+        }],
+        setlists: [{
+          id: 'set_e2e_backup_gig',
+          name: '__E2E_Restored_Setlist__',
+          owner_id: 'band',
+          is_shared: true,
+          gig_date: '2027-08-01',
+          notes: 'Acoustic tent',
+          song_ids: ['song_e2e_backup_riff']
+        }]
+      };
+
+      let restoredSongId = '';
+      let restoredSetId = '';
+      try {
+        const res = await api('/api/backup/restore', {
+          method: 'POST',
+          token: ADMIN_TOKEN,
+          body: JSON.stringify(backupPayload)
+        });
+        assert.equal(res.status, 200, `Expected 200 from /api/backup/restore, got ${res.status}: ${res.text}`);
+        assert.equal(res.json.created, 1);
+        assert.equal(res.json.setlistsRestored, 1);
+        assert.equal(res.json.memberPrefsRestored, 1);
+
+        const rSong = res.json.songs.find(s => s.title === '__E2E_Backup_Riff_Original__');
+        assert.ok(rSong, 'Expected restored song in snapshot');
+        restoredSongId = rSong.id;
+        assert.ok(rSong.content.includes('[tab]') && rSong.content.includes('e|-------3-------0---|'), '6-string [tab] riff block must be preserved losslessly on backup restore!');
+
+        const rSet = res.json.setlists.find(sl => sl.name === '__E2E_Restored_Setlist__');
+        assert.ok(rSet && rSet.song_ids.includes(restoredSongId), 'Expected restored setlist with mapped song_id');
+        restoredSetId = rSet.id;
+
+        const rPref = res.json.memberSongs.find(ms => ms.member_id === testUserA.id && ms.song_id === restoredSongId);
+        assert.ok(rPref, 'Expected restored per-member song settings');
+        assert.equal(rPref.transpose, -2);
+        assert.equal(rPref.capo_override, 4);
+        assert.equal(rPref.two_columns, true);
+        assert.equal(rPref.personal_notes, 'Capo 4 fingerpick intro; harmony on verse 2');
+      } finally {
+        if (restoredSetId) await api(`/api/setlists/${encodeURIComponent(restoredSetId)}`, { method: 'DELETE', token: ADMIN_TOKEN });
+        if (restoredSongId) await api(`/api/songs/${encodeURIComponent(restoredSongId)}`, { method: 'DELETE', token: ADMIN_TOKEN });
       }
     });
 

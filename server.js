@@ -13,6 +13,8 @@ const ChordEngine = require('./public/js/chord-engine');
 const PdfSongParser = require('./public/js/pdf-song-parser');
 
 const execFileAsync = promisify(execFile);
+const scryptAsync = promisify(crypto.scrypt);
+const gzipAsync = promisify(zlib.gzip);
 
 const APP_BRAND = {
   appSlug: (BRAND_CONFIG && BRAND_CONFIG.appSlug) || 'open-songbook',
@@ -22,16 +24,26 @@ const APP_BRAND = {
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const APP_VERSION = '1.23.0';
+const APP_VERSION = '1.24.0';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+try {
+  fs.accessSync(DATA_DIR, fs.constants.R_OK | fs.constants.W_OK);
+} catch {
+  console.error(
+    `[FATAL] DATA_DIR "${DATA_DIR}" is not writable by UID ${typeof process.getuid === 'function' ? process.getuid() : 'current'}. ` +
+    'Use a Docker named volume (songbook-data:/app/data) or fix host folder ownership with: mkdir -p ./data && sudo chown 1000:1000 ./data'
+  );
+  process.exit(1);
+}
 const DB_PATH = path.join(DATA_DIR, 'songbook.sqlite');
 const db = new DatabaseSync(DB_PATH);
 
-// Initialize SQLite in WAL mode with 1 MB WAL cap for fast concurrent reads/writes and compact disk footprint
+// Initialize SQLite in WAL mode with 5s busy_timeout and 1 MB WAL cap for fast concurrent reads/writes
 db.exec(`
+  PRAGMA busy_timeout = 5000;
   PRAGMA journal_mode = WAL;
   PRAGMA synchronous = NORMAL;
   PRAGMA journal_size_limit = 1048576;
@@ -112,8 +124,10 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_songs_updated ON songs(updated_at);
   CREATE INDEX IF NOT EXISTS idx_songs_active_title ON songs(deleted, title COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS idx_songs_active_title_artist ON songs(title COLLATE NOCASE, artist COLLATE NOCASE) WHERE deleted = 0;
   CREATE INDEX IF NOT EXISTS idx_songs_source_url ON songs(source_url) WHERE source_url != '';
   CREATE INDEX IF NOT EXISTS idx_member_songs_updated ON member_songs(updated_at);
+  CREATE INDEX IF NOT EXISTS idx_member_songs_in_coll ON member_songs(in_collection, member_id, song_id) WHERE in_collection = 1;
   CREATE INDEX IF NOT EXISTS idx_setlists_updated ON setlists(updated_at);
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 `);
@@ -141,6 +155,7 @@ function migrateSchema() {
   if (!msCols.includes('two_columns')) {
     db.exec('ALTER TABLE member_songs ADD COLUMN two_columns INTEGER NOT NULL DEFAULT 0');
   }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_members_username_nocase ON members(username COLLATE NOCASE)');
   // Backfill username with lowercase firstname for any member missing one
   const rows = db.prepare('SELECT id, username, name FROM members').all();
   const upd = db.prepare('UPDATE members SET username = ? WHERE id = ?');
@@ -163,18 +178,23 @@ function migrateSchema() {
   }
 }
 
+const META_STMTS = {
+  get: db.prepare('SELECT value FROM app_meta WHERE key = ?'),
+  set: db.prepare('INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
+  del: db.prepare('DELETE FROM app_meta WHERE key = ?')
+};
+
 function getAppMeta(key, fallback = '') {
-  const row = db.prepare('SELECT value FROM app_meta WHERE key = ?').get(key);
+  const row = META_STMTS.get.get(key);
   return row ? row.value : fallback;
 }
 
 function setAppMeta(key, value) {
-  db.prepare('INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .run(key, String(value));
+  META_STMTS.set.run(key, String(value));
 }
 
 function deleteAppMeta(key) {
-  db.prepare('DELETE FROM app_meta WHERE key = ?').run(key);
+  META_STMTS.del.run(key);
 }
 
 function getBandName() {
@@ -191,10 +211,15 @@ function formatSongbookTitle(bandName = getBandName()) {
   return `${clean} Songbook`;
 }
 
-function buildEmergencyVerifier(plainPassword) {
-  const salt = `${APP_BRAND.appSlug}_stage_${crypto.randomBytes(8).toString('hex')}`;
-  const hash = crypto.createHash('sha256').update(`${salt}:${String(plainPassword)}`, 'utf8').digest('hex');
-  return { salt, hash };
+const EMERGENCY_HASH_ROUNDS = 25000;
+
+function buildEmergencyVerifier(plainPassword, rounds = EMERGENCY_HASH_ROUNDS) {
+  const salt = `${APP_BRAND.appSlug}_stage_${crypto.randomBytes(12).toString('hex')}`;
+  let hash = crypto.createHash('sha256').update(`${salt}:${String(plainPassword)}`, 'utf8').digest('hex');
+  for (let i = 1; i < rounds; i++) {
+    hash = crypto.createHash('sha256').update(hash, 'utf8').digest('hex');
+  }
+  return { salt, hash, rounds };
 }
 
 function getEmergencyVerifier() {
@@ -203,7 +228,8 @@ function getEmergencyVerifier() {
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
-      return { salt: parsed.salt, hash: parsed.hash };
+      const rounds = Math.max(1, Math.min(250000, Number(parsed.rounds) || 1));
+      return { salt: parsed.salt, hash: parsed.hash, rounds };
     }
   } catch {}
   return null;
@@ -312,9 +338,13 @@ initEnvSettings();
 // Pre-compiled SQLite prepared statements for zero per-request SQL compilation overhead
 const STMTS = {
   getSession: db.prepare('SELECT * FROM sessions WHERE token = ?'),
+  insertSession: db.prepare('INSERT INTO sessions (token, member_id, created_at, expires_at) VALUES (?, ?, ?, ?)'),
   deleteSession: db.prepare('DELETE FROM sessions WHERE token = ?'),
   extendSession: db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?'),
   getMemberById: db.prepare('SELECT * FROM members WHERE id = ?'),
+  getMemberByLogin: db.prepare('SELECT * FROM members WHERE username = ? COLLATE NOCASE OR id = ? COLLATE NOCASE OR name = ? COLLATE NOCASE LIMIT 1'),
+  getMemberByUsername: db.prepare('SELECT id FROM members WHERE username = ? COLLATE NOCASE LIMIT 1'),
+  countAdmins: db.prepare('SELECT COUNT(*) AS c FROM members WHERE is_admin = 1'),
   allMembersOrdered: db.prepare('SELECT * FROM members ORDER BY created_at ASC, name ASC'),
   countMembers: db.prepare('SELECT COUNT(*) AS c FROM members'),
   countActiveSongs: db.prepare('SELECT COUNT(*) AS c FROM songs WHERE deleted = 0'),
@@ -341,8 +371,11 @@ const STMTS = {
 
   getSongById: db.prepare('SELECT * FROM songs WHERE id = ?'),
   getSongByUrl: db.prepare('SELECT * FROM songs WHERE deleted = 0 AND source_url = ? LIMIT 1'),
-  getSongByTitleArtist: db.prepare('SELECT * FROM songs WHERE deleted = 0 AND lower(title) = lower(?) AND lower(artist) = lower(?) LIMIT 1'),
+  getSongByTitleArtist: db.prepare('SELECT * FROM songs WHERE deleted = 0 AND title = ? COLLATE NOCASE AND artist = ? COLLATE NOCASE LIMIT 1'),
+  catalogVisibleSongs: db.prepare('SELECT id, title, artist, source_url, created_by FROM songs WHERE deleted = 0'),
   softDeleteSong: db.prepare("UPDATE songs SET deleted = 1, content = '', tags = '[]', source_url = '', updated_at = ? WHERE id = ?"),
+  softDeleteSampleSongs: db.prepare("UPDATE songs SET deleted = 1, content = '', tags = '[]', source_url = '', updated_at = ? WHERE is_sample = 1 AND deleted = 0"),
+  softDeleteSampleSetlist: db.prepare("UPDATE setlists SET deleted = 1, updated_at = ? WHERE id = 'setlist-sample-acoustic-night' AND deleted = 0"),
   touchSongUpdatedAt: db.prepare('UPDATE songs SET updated_at = ? WHERE id = ?'),
 
   getMemberSong: db.prepare('SELECT * FROM member_songs WHERE member_id = ? AND song_id = ?'),
@@ -425,10 +458,25 @@ function runDatabaseHousekeeping() {
     db.exec("UPDATE songs SET content = '', tags = '[]', source_url = '' WHERE deleted = 1 AND content != ''");
     db.prepare('DELETE FROM songs WHERE deleted = 1 AND updated_at < ?').run(cutoff);
     db.prepare('DELETE FROM setlists WHERE deleted = 1 AND updated_at < ?').run(cutoff);
+    db.exec('DELETE FROM member_songs WHERE NOT EXISTS (SELECT 1 FROM songs WHERE songs.id = member_songs.song_id)');
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   } catch (err) {
     console.warn('[DB Housekeeping]', err.message);
   }
+  // Sweep any orphaned OCR temp folders older than 10 minutes
+  try {
+    const tmpRoot = os.tmpdir();
+    const prefix = `${APP_BRAND.appSlug}-ocr-`;
+    const staleBefore = Date.now() - 10 * 60 * 1000;
+    for (const entry of fs.readdirSync(tmpRoot)) {
+      if (!entry.startsWith(prefix)) continue;
+      const full = path.join(tmpRoot, entry);
+      const st = fs.statSync(full);
+      if (st.isDirectory() && st.mtimeMs < staleBefore) {
+        fs.rmSync(full, { recursive: true, force: true });
+      }
+    }
+  } catch {}
 }
 
 runDatabaseHousekeeping();
@@ -436,20 +484,33 @@ setInterval(runDatabaseHousekeeping, 12 * 60 * 60 * 1000).unref();
 
 // Password hashing & 365-day persistent session auth
 const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 year rolling session
+const DUMMY_SCRYPT_SALT = crypto.randomBytes(16).toString('hex');
+const DUMMY_SCRYPT_HASH = `${DUMMY_SCRYPT_SALT}:${crypto.scryptSync('dummy-timing-guard', DUMMY_SCRYPT_SALT, 64).toString('hex')}`;
 
-function hashPassword(plain) {
+async function hashPasswordAsync(plain) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(String(plain), salt, 64).toString('hex');
-  return `${salt}:${hash}`;
+  const buf = await scryptAsync(String(plain), salt, 64);
+  return `${salt}:${buf.toString('hex')}`;
 }
 
-function verifyPassword(plain, stored) {
+async function verifyPasswordAsync(plain, stored) {
   if (!stored || !stored.includes(':')) return false;
   const [salt, expectedHex] = stored.split(':');
-  const actual = crypto.scryptSync(String(plain), salt, 64);
+  const actual = await scryptAsync(String(plain), salt, 64);
   const expected = Buffer.from(expectedHex, 'hex');
   if (actual.length !== expected.length) return false;
   return crypto.timingSafeEqual(actual, expected);
+}
+
+function normalizeHexColor(val, fallback = '#f59e0b') {
+  const s = String(val || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
+}
+
+function sanitizeEntityId(rawId, prefix = 's') {
+  const clean = String(rawId || '').trim();
+  if (/^[a-zA-Z0-9_-]{1,64}$/.test(clean)) return clean;
+  return makeId(prefix);
 }
 
 function formatMemberRow(row) {
@@ -459,7 +520,7 @@ function formatMemberRow(row) {
     username: row.username || extractFirstNameUsername(row.name, row.id),
     name: row.name,
     role: row.role,
-    avatar_color: row.avatar_color,
+    avatar_color: normalizeHexColor(row.avatar_color),
     is_admin: Boolean(row.is_admin),
     is_ghost: Boolean(row.is_ghost && !row.is_admin),
     has_password: Boolean(row.password_hash),
@@ -473,38 +534,55 @@ function parseCookies(req) {
   for (const part of raw.split(';')) {
     const idx = part.indexOf('=');
     if (idx > 0) {
-      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+      try {
+        out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        out[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
+      }
     }
   }
   return out;
 }
 
-function getSessionToken(req) {
+function getCandidateSessionTokens(req) {
+  const tokens = [];
   const auth = req.headers.authorization || '';
-  if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
+  if (auth.startsWith('Bearer ')) {
+    const bearer = auth.slice(7).trim();
+    if (bearer) tokens.push(bearer);
+  }
   const cookies = parseCookies(req);
-  return cookies[APP_BRAND.sessionCookieName] || '';
+  const cookieTok = cookies[APP_BRAND.sessionCookieName] || '';
+  if (cookieTok && !tokens.includes(cookieTok)) tokens.push(cookieTok);
+  return tokens;
+}
+
+function getSessionToken(req) {
+  return getCandidateSessionTokens(req)[0] || '';
 }
 
 function getAuthMember(req) {
-  const token = getSessionToken(req);
-  if (!token) return null;
+  const candidates = getCandidateSessionTokens(req);
+  if (!candidates.length) return null;
   const now = Date.now();
-  const sess = STMTS.getSession.get(token);
-  if (!sess || sess.expires_at < now) {
-    if (sess) STMTS.deleteSession.run(token);
-    return null;
+  for (const token of candidates) {
+    const sess = STMTS.getSession.get(token);
+    if (!sess || sess.expires_at < now) {
+      if (sess) STMTS.deleteSession.run(token);
+      continue;
+    }
+    const member = STMTS.getMemberById.get(sess.member_id);
+    if (!member) {
+      STMTS.deleteSession.run(token);
+      continue;
+    }
+    // Rolling 365-day extension if older than 24h so active bandmates never get signed out
+    if (sess.expires_at - now < SESSION_TTL_MS - 86400000) {
+      STMTS.extendSession.run(now + SESSION_TTL_MS, token);
+    }
+    return formatMemberRow(member);
   }
-  const member = STMTS.getMemberById.get(sess.member_id);
-  if (!member) {
-    STMTS.deleteSession.run(token);
-    return null;
-  }
-  // Rolling 365-day extension if older than 24h so active bandmates never get signed out
-  if (sess.expires_at - now < SESSION_TTL_MS - 86400000) {
-    STMTS.extendSession.run(now + SESSION_TTL_MS, token);
-  }
-  return formatMemberRow(member);
+  return null;
 }
 
 function requireAuth(req, res) {
@@ -620,6 +698,28 @@ function getVisibilityContext(viewer = null) {
     return Boolean(viewer && sl.owner_id === viewer.id);
   };
 
+  const canEditSong = (song) => {
+    if (!song) return true;
+    if (viewer?.is_admin) return true;
+    if (!viewer) return false;
+    if (viewer.is_ghost) return song.created_by === viewer.id;
+    return !ghostIds.has(song.created_by) || bandHeldSongIds.has(song.id) || song.created_by === viewer.id;
+  };
+
+  const canDeleteSong = (song) => {
+    if (!song || !viewer) return false;
+    return Boolean(viewer.is_admin || song.created_by === viewer.id);
+  };
+
+  const canEditSetlist = (sl) => {
+    if (!sl) return true;
+    if (viewer?.is_admin) return true;
+    if (!viewer) return false;
+    if (viewer.is_ghost) return sl.owner_id === viewer.id;
+    if (sl.owner_id === viewer.id) return true;
+    return Boolean(sl.is_shared && !ghostIds.has(sl.owner_id));
+  };
+
   return {
     allMembers,
     ghostIds,
@@ -628,7 +728,10 @@ function getVisibilityContext(viewer = null) {
     bandHeldSongIds,
     viewerHeldSongIds,
     canSeeSong,
-    canSeeSetlist
+    canSeeSetlist,
+    canEditSong,
+    canDeleteSong,
+    canEditSetlist
   };
 }
 
@@ -690,10 +793,11 @@ function getSnapshot(since = 0, viewer = null) {
 
 function upsertSong(payload, actorId = 'admin') {
   const now = Date.now();
-  const id = (payload.id && String(payload.id).trim()) || makeId('song');
+  const id = sanitizeEntityId(payload.id, 'song');
   const existing = STMTS.getSongById.get(id);
 
-  const deleted = payload.deleted ? 1 : 0;
+  // Deletions must only occur via explicit delete endpoints, never via upsertSong payloads
+  const deleted = 0;
   const title = String(payload.title || existing?.title || 'Untitled Song').trim().slice(0, 200);
   const artist = String(payload.artist ?? existing?.artist ?? '').trim().slice(0, 200);
   const original_key = String(payload.original_key ?? existing?.original_key ?? '').trim().slice(0, 16);
@@ -701,17 +805,15 @@ function upsertSong(payload, actorId = 'admin') {
   const tempo = Math.max(0, Math.min(300, Number(payload.tempo ?? existing?.tempo ?? 0) || 0));
   const time_sig = String(payload.time_sig ?? existing?.time_sig ?? '4/4').trim().slice(0, 12);
   const genre = String(payload.genre ?? existing?.genre ?? '').trim().slice(0, 80);
-  const tagsArr = deleted
-    ? []
-    : (Array.isArray(payload.tags)
-      ? payload.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 20)
-      : (existing ? safeJsonParse(existing.tags, []) : []));
-  const content = deleted ? '' : String(payload.content ?? existing?.content ?? '').replace(/\r\n/g, '\n');
-  const source_url = deleted ? '' : String(payload.source_url ?? existing?.source_url ?? '').trim().slice(0, 500);
-  const created_by = existing ? existing.created_by : String(payload.created_by || actorId || 'admin');
-  const updated_by = String(payload.updated_by || actorId || created_by);
+  const tagsArr = Array.isArray(payload.tags)
+    ? payload.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 20)
+    : (existing ? safeJsonParse(existing.tags, []) : []);
+  const content = String(payload.content ?? existing?.content ?? '').replace(/\r\n/g, '\n');
+  const source_url = String(payload.source_url ?? existing?.source_url ?? '').trim().slice(0, 500);
+  const created_by = existing ? existing.created_by : String(actorId || 'admin');
+  const updated_by = String(actorId || created_by);
   const created_at = existing ? existing.created_at : now;
-  const updated_at = Math.max(now, Number(payload.updated_at || 0));
+  const updated_at = now;
   const is_sample = existing ? existing.is_sample : 0;
 
   STMTS.upsertSong.run(
@@ -721,7 +823,7 @@ function upsertSong(payload, actorId = 'admin') {
   );
 
   // If new song or add_to_collection requested, add to actor's collection
-  if (!deleted && (!existing || payload.add_to_collection) && actorId) {
+  if ((!existing || payload.add_to_collection) && actorId) {
     upsertMemberSong(actorId, id, { in_collection: true });
   }
 
@@ -756,7 +858,7 @@ function upsertMemberSong(memberId, songId, patch = {}) {
   const personal_notes = patch.personal_notes !== undefined
     ? String(patch.personal_notes).slice(0, 2000)
     : (existing ? existing.personal_notes : '');
-  const updated_at = Math.max(now, Number(patch.updated_at || 0));
+  const updated_at = now;
 
   STMTS.upsertMemberSong.run(
     memberId, songId, in_collection, transpose, capo_override,
@@ -766,22 +868,32 @@ function upsertMemberSong(memberId, songId, patch = {}) {
   return formatMemberSongRow(STMTS.getMemberSong.get(memberId, songId));
 }
 
-function upsertSetlist(payload) {
+function upsertSetlist(payload, actor = null) {
   const now = Date.now();
-  const id = (payload.id && String(payload.id).trim()) || makeId('set');
+  const id = sanitizeEntityId(payload.id, 'set');
   const existing = STMTS.getSetlistById.get(id);
 
   const name = String(payload.name ?? existing?.name ?? 'New Setlist').trim().slice(0, 160);
-  const owner_id = String(payload.owner_id ?? existing?.owner_id ?? 'band').trim();
-  const is_shared = payload.is_shared !== undefined ? (payload.is_shared ? 1 : 0) : (existing ? existing.is_shared : 1);
+  let is_shared = payload.is_shared !== undefined ? (payload.is_shared ? 1 : 0) : (existing ? existing.is_shared : 1);
+  if (actor && actor.is_ghost) is_shared = 0;
+
+  let owner_id;
+  if (actor && actor.is_ghost) {
+    owner_id = actor.id;
+  } else if (actor && !actor.is_admin) {
+    owner_id = existing ? existing.owner_id : (is_shared ? 'band' : actor.id);
+  } else {
+    owner_id = String(payload.owner_id ?? existing?.owner_id ?? (is_shared ? 'band' : (actor?.id || 'band'))).trim();
+  }
+
   const gig_date = String(payload.gig_date ?? existing?.gig_date ?? '').trim().slice(0, 40);
   const notes = String(payload.notes ?? existing?.notes ?? '').trim().slice(0, 1000);
   const song_ids = Array.isArray(payload.song_ids)
-    ? payload.song_ids.map(String)
+    ? payload.song_ids.map(String).slice(0, 500)
     : (existing ? safeJsonParse(existing.song_ids, []) : []);
-  const deleted = payload.deleted ? 1 : 0;
+  const deleted = 0;
   const created_at = existing ? existing.created_at : now;
-  const updated_at = Math.max(now, Number(payload.updated_at || 0));
+  const updated_at = now;
 
   STMTS.upsertSetlist.run(
     id, name, owner_id, is_shared, gig_date, notes,
@@ -794,6 +906,35 @@ function upsertSetlist(payload) {
 // SSRF-safe server-side fetcher for public Ultimate Guitar tab, playlist & shared Personal Tab URLs.
 // Preserves Set-Cookie (including localization=en) across tabs. <-> www.ultimate-guitar.com redirects so Node undici never hits a 302/301 redirect loop!
 const UG_BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const ALLOWED_UG_HOSTS = new Set(['www.ultimate-guitar.com', 'tabs.ultimate-guitar.com', 'ultimate-guitar.com']);
+const ALLOWED_CHORDIE_HOSTS = new Set(['www.chordie.com', 'chordie.com']);
+const MAX_REMOTE_HTML_BYTES = 4 * 1024 * 1024; // 4 MB safety cap
+
+async function readResponseTextWithLimit(res, maxBytes = MAX_REMOTE_HTML_BYTES) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const txt = await res.text();
+    if (Buffer.byteLength(txt, 'utf8') > maxBytes) throw new Error('Remote response exceeded size cap');
+    return txt;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        throw new Error('Remote response exceeded size cap');
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 
 async function fetchUgWithCookies(initialUrl, signal) {
   const cookieJar = new Map([['localization', 'en']]);
@@ -801,13 +942,13 @@ async function fetchUgWithCookies(initialUrl, signal) {
 
   for (let hop = 0; hop < 6; hop++) {
     const parsed = new URL(currentUrl);
-    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-        (parsed.hostname !== 'ultimate-guitar.com' && !parsed.hostname.endsWith('.ultimate-guitar.com'))) {
+    if (parsed.protocol === 'http:') parsed.protocol = 'https:';
+    if (parsed.protocol !== 'https:' || !ALLOWED_UG_HOSTS.has(parsed.hostname.toLowerCase())) {
       throw new Error('Blocked non-UG redirect');
     }
 
     const cookieHeader = Array.from(cookieJar.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
-    const res = await fetch(currentUrl, {
+    const res = await fetch(parsed.toString(), {
       signal,
       redirect: 'manual',
       headers: {
@@ -830,7 +971,7 @@ async function fetchUgWithCookies(initialUrl, signal) {
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc) return res;
-      currentUrl = new URL(loc, currentUrl).toString();
+      currentUrl = new URL(loc, parsed.toString()).toString();
       continue;
     }
 
@@ -844,7 +985,7 @@ function isAllowedUgPlaylistUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || '').trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    if (!u.hostname.endsWith('ultimate-guitar.com')) return false;
+    if (!ALLOWED_UG_HOSTS.has(u.hostname.toLowerCase())) return false;
     return /^\/user\/playlist\//i.test(u.pathname);
   } catch {
     return false;
@@ -858,7 +999,7 @@ async function expandUgPlaylistUrl(playlistUrl) {
   try {
     const res = await fetchUgWithCookies(playlistUrl, ctrl.signal);
     if (!res.ok) return [];
-    const html = await res.text();
+    const html = await readResponseTextWithLimit(res);
     return ChordEngine.parseUGHtml(html);
   } catch {
     return [];
@@ -873,7 +1014,7 @@ async function fetchUgStorePageData(targetUrl, timeoutMs = 10000) {
   try {
     const res = await fetchUgWithCookies(targetUrl, ctrl.signal);
     if (!res.ok) return null;
-    const html = await res.text();
+    const html = await readResponseTextWithLimit(res);
     const match = html.match(/class="[^"]*js-store[^"]*"[^>]*data-content="([^"]+)"/i)
       || html.match(/data-content="([^"]+)"[^>]*class="[^"]*js-store[^"]*"/i);
     if (!match) return null;
@@ -1025,9 +1166,9 @@ function isAllowedChordieUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || '').trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    if (u.hostname !== 'www.chordie.com' && u.hostname !== 'chordie.com') return false;
+    if (!ALLOWED_CHORDIE_HOSTS.has(u.hostname.toLowerCase())) return false;
     const p = u.pathname;
-    return /^\/source-songs\/\d+\/?$/i.test(p) || p.startsWith('/chord.pere/') || /^\/songs\/\d+\/?$/i.test(p);
+    return /^\/source-songs\/\d+\/?$/i.test(p) || /^\/chord\.pere\/[a-z0-9._/-]+$/i.test(p) || /^\/songs\/\d+\/?$/i.test(p);
   } catch {
     return false;
   }
@@ -1037,15 +1178,31 @@ async function fetchHtmlText(targetUrl, timeoutMs = 10000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(targetUrl, {
-      signal: ctrl.signal,
-      headers: {
-        'User-Agent': UG_BROWSER_UA,
-        'Accept': 'text/html,application/xhtml+xml'
+    let currentUrl = targetUrl;
+    for (let hop = 0; hop < 5; hop++) {
+      const parsed = new URL(currentUrl);
+      if (parsed.protocol === 'http:') parsed.protocol = 'https:';
+      if (parsed.protocol !== 'https:' || !ALLOWED_CHORDIE_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return { ok: false, status: 403, html: '', reason: 'Blocked non-Chordie redirect' };
       }
-    });
-    if (!res.ok) return { ok: false, status: res.status, html: '' };
-    return { ok: true, status: res.status, html: await res.text() };
+      const res = await fetch(parsed.toString(), {
+        signal: ctrl.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': UG_BROWSER_UA,
+          'Accept': 'text/html,application/xhtml+xml'
+        }
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers.get('location');
+        if (!loc) return { ok: false, status: res.status, html: '' };
+        currentUrl = new URL(loc, parsed.toString()).toString();
+        continue;
+      }
+      if (!res.ok) return { ok: false, status: res.status, html: '' };
+      return { ok: true, status: res.status, html: await readResponseTextWithLimit(res) };
+    }
+    return { ok: false, status: 0, html: '', reason: 'Too many redirects' };
   } catch (err) {
     return { ok: false, status: 0, html: '', reason: err.name === 'AbortError' ? 'Timeout' : (err.message || 'Network error') };
   } finally {
@@ -1254,7 +1411,15 @@ async function fetchFullSongFromChordieUrl(chordieUrl) {
 }
 
 function isAllowedUgTabUrl(rawUrl) {
-  return ChordEngine.isSupportedUgSongUrl(rawUrl);
+  try {
+    const s = String(rawUrl || '').trim();
+    if (!/^https?:\/\//i.test(s)) return false;
+    const u = new URL(s);
+    if (!ALLOWED_UG_HOSTS.has(u.hostname.toLowerCase())) return false;
+    return ChordEngine.isSupportedUgSongUrl(u.toString());
+  } catch {
+    return false;
+  }
 }
 
 async function fetchFullSongFromRemoteUrl(tabUrl) {
@@ -1373,7 +1538,7 @@ async function fetchFullSongFromUgUrl(tabUrl) {
         return { song: null, reason: `HTTP ${res.status}` };
       }
 
-      const html = await res.text();
+      const html = await readResponseTextWithLimit(res);
       try {
         const extracted = ChordEngine.parseUGHtml(html);
         if (extracted && extracted.length > 0 && extracted[0].content) {
@@ -1408,15 +1573,41 @@ async function fetchFullSongFromUgUrl(tabUrl) {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// Bounded concurrency gate for PDF uploads so concurrent batch uploads never OOM a 384 MB container before queuing
+let activePdfImports = 0;
+const pdfWaitQueue = [];
+const MAX_ACTIVE_PDF_IMPORTS = 2;
+const MAX_QUEUED_PDF_IMPORTS = 12;
+
+function acquirePdfImportSlot() {
+  if (activePdfImports < MAX_ACTIVE_PDF_IMPORTS) {
+    activePdfImports++;
+    return Promise.resolve();
+  }
+  if (pdfWaitQueue.length >= MAX_QUEUED_PDF_IMPORTS) {
+    return Promise.reject(Object.assign(new Error('Server is busy converting PDFs — please retry in a moment'), { statusCode: 429 }));
+  }
+  return new Promise((resolve) => pdfWaitQueue.push(resolve));
+}
+
+function releasePdfImportSlot() {
+  const next = pdfWaitQueue.shift();
+  if (next) {
+    next();
+  } else {
+    activePdfImports = Math.max(0, activePdfImports - 1);
+  }
+}
+
 // HTTP utilities
-function readRawBody(req, maxBytes = 25 * 1024 * 1024) {
+function readRawBody(req, maxBytes = 15 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', chunk => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(Object.assign(new Error('PDF file too large (max 25 MB)'), { statusCode: 413 }));
+        reject(Object.assign(new Error('PDF file too large (max 15 MB per sheet)'), { statusCode: 413 }));
         req.destroy();
         return;
       }
@@ -1609,6 +1800,12 @@ async function parsePdfBufferWithOcrFallback(pdfBuf, filename) {
 }
 function readJsonBody(req, maxBytes = 15 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    const hasBodyHint = Number(req.headers['content-length'] || 0) > 0 || Boolean(req.headers['transfer-encoding']);
+    if (hasBodyHint && ct && !ct.includes('application/json')) {
+      reject(Object.assign(new Error('Expected Content-Type: application/json'), { statusCode: 415 }));
+      return;
+    }
     const chunks = [];
     let size = 0;
     req.on('data', chunk => {
@@ -1622,6 +1819,9 @@ function readJsonBody(req, maxBytes = 15 * 1024 * 1024) {
     });
     req.on('end', () => {
       if (chunks.length === 0) return resolve({});
+      if (ct && !ct.includes('application/json')) {
+        return reject(Object.assign(new Error('Expected Content-Type: application/json'), { statusCode: 415 }));
+      }
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       } catch {
@@ -1636,38 +1836,102 @@ const BASE_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'SAMEORIGIN',
   'Referrer-Policy': 'same-origin',
-  'X-Robots-Tag': 'noindex, nofollow, noarchive'
+  'X-Robots-Tag': 'noindex, nofollow, noarchive',
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
 };
 
-// Bounded self-cleaning brute-force limiter for /api/auth/login (never leaks memory)
+// Bounded self-cleaning brute-force limiter for /api/auth/login (never leaks memory, immune to spoofed headers)
 const LOGIN_ATTEMPTS = new Map();
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_MAX_FAILS = 15;
+const LOGIN_MAP_CAP = 2000;
+const TRUST_PROXY = process.env.TRUST_PROXY === 'true';
+const TRUST_CLOUDFLARE = process.env.TRUST_CLOUDFLARE === 'true';
 
-function getClientIp(req) {
-  const cf = req.headers['cf-connecting-ip'];
-  if (cf) return String(cf).trim();
-  const xff = req.headers['x-forwarded-for'];
-  if (xff) return String(xff).split(',')[0].trim();
-  return req.socket?.remoteAddress || 'unknown';
+function isLocalOrPrivateProxySocket(addr) {
+  const s = String(addr || '');
+  return (
+    s === '127.0.0.1' ||
+    s === '::1' ||
+    s === '::ffff:127.0.0.1' ||
+    /^::ffff:172\.(1[6-9]|2\d|3[01])\./.test(s) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(s)
+  );
 }
 
-function checkLoginRateLimit(ip) {
+function getClientIp(req) {
+  const sockAddr = req.socket?.remoteAddress || 'unknown';
+  const viaTrustedProxy = TRUST_PROXY || (process.env.TRUST_PROXY !== 'false' && isLocalOrPrivateProxySocket(sockAddr));
+  if (TRUST_CLOUDFLARE && viaTrustedProxy && req.headers['cf-connecting-ip']) {
+    return String(req.headers['cf-connecting-ip']).trim();
+  }
+  if (viaTrustedProxy) {
+    if (req.headers['x-real-ip']) return String(req.headers['x-real-ip']).trim();
+    const xff = req.headers['x-forwarded-for'];
+    if (xff) {
+      const parts = String(xff).split(',').map(p => p.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
+    }
+  }
+  return sockAddr;
+}
+
+function checkLoginRateLimit(key) {
   const now = Date.now();
-  const rec = LOGIN_ATTEMPTS.get(ip);
+  const rec = LOGIN_ATTEMPTS.get(key);
   if (!rec || now - rec.firstAt > LOGIN_WINDOW_MS) return true;
   return rec.fails < LOGIN_MAX_FAILS;
 }
 
-function recordLoginFailure(ip) {
+function recordLoginFailure(key) {
   const now = Date.now();
-  if (LOGIN_ATTEMPTS.size > 500) LOGIN_ATTEMPTS.clear();
-  const rec = LOGIN_ATTEMPTS.get(ip);
+  while (LOGIN_ATTEMPTS.size >= LOGIN_MAP_CAP) {
+    const oldestKey = LOGIN_ATTEMPTS.keys().next().value;
+    if (oldestKey === undefined) break;
+    LOGIN_ATTEMPTS.delete(oldestKey);
+  }
+  const rec = LOGIN_ATTEMPTS.get(key);
   if (!rec || now - rec.firstAt > LOGIN_WINDOW_MS) {
-    LOGIN_ATTEMPTS.set(ip, { fails: 1, firstAt: now });
+    LOGIN_ATTEMPTS.set(key, { fails: 1, firstAt: now });
   } else {
     rec.fails++;
   }
+}
+
+function isHttpsRequest(req) {
+  if (req.socket?.encrypted || process.env.COOKIE_SECURE === 'true') return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function buildSessionCookie(req, token, maxAgeSec) {
+  const parts = [
+    `${APP_BRAND.sessionCookieName}=${token}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+    'SameSite=Lax'
+  ];
+  if (isHttpsRequest(req)) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function checkCsrfOrigin(req) {
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ')) return true;
+  const sfs = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const oHost = new URL(String(origin)).host.toLowerCase();
+      const rHost = String(req.headers.host || '').toLowerCase();
+      if (rHost && oHost !== rHost) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 setInterval(() => {
@@ -1677,32 +1941,39 @@ setInterval(() => {
   }
 }, LOGIN_WINDOW_MS).unref();
 
-function sendBuffer(req, res, statusCode, contentType, buf, extraHeaders = {}) {
-  const acceptEncoding = req.headers['accept-encoding'] || '';
-  const compressible = /^(application\/json|application\/manifest\+json|text\/|image\/svg\+xml|application\/javascript)/.test(contentType);
-  const headers = {
-    'Content-Type': contentType,
-    ...BASE_SECURITY_HEADERS,
-    ...extraHeaders
-  };
+async function sendBuffer(req, res, statusCode, contentType, buf, extraHeaders = {}) {
+  try {
+    if (res.writableEnded) return;
+    const acceptEncoding = req.headers['accept-encoding'] || '';
+    const compressible = /^(application\/json|application\/manifest\+json|text\/|image\/svg\+xml|application\/javascript)/.test(contentType);
+    const headers = {
+      'Content-Type': contentType,
+      ...BASE_SECURITY_HEADERS,
+      ...(compressible ? { 'Vary': 'Accept-Encoding' } : {}),
+      ...extraHeaders
+    };
 
-  if (compressible && buf.length > 512 && acceptEncoding.includes('gzip')) {
-    const zipped = zlib.gzipSync(buf);
-    headers['Content-Encoding'] = 'gzip';
-    headers['Content-Length'] = zipped.length;
+    if (compressible && buf.length > 512 && acceptEncoding.includes('gzip')) {
+      const zipped = await gzipAsync(buf, { level: buf.length > 32768 ? 4 : 2 });
+      if (res.writableEnded) return;
+      headers['Content-Encoding'] = 'gzip';
+      headers['Content-Length'] = zipped.length;
+      res.writeHead(statusCode, headers);
+      res.end(zipped);
+      return;
+    }
+
+    headers['Content-Length'] = buf.length;
     res.writeHead(statusCode, headers);
-    res.end(zipped);
-    return;
+    res.end(buf);
+  } catch {
+    try { if (!res.writableEnded) res.end(); } catch {}
   }
-
-  headers['Content-Length'] = buf.length;
-  res.writeHead(statusCode, headers);
-  res.end(buf);
 }
 
 function sendJson(req, res, statusCode, data, extraHeaders = {}) {
   const buf = Buffer.from(JSON.stringify(data), 'utf8');
-  sendBuffer(req, res, statusCode, 'application/json; charset=utf-8', buf, {
+  return sendBuffer(req, res, statusCode, 'application/json; charset=utf-8', buf, {
     'Cache-Control': 'no-store',
     ...extraHeaders
   });
@@ -1792,7 +2063,7 @@ function serveStatic(req, res, pathname) {
 
   if (
     (fullPath !== PUBLIC_DIR && !fullPath.startsWith(PUBLIC_DIR + path.sep)) ||
-    path.basename(fullPath).startsWith('.')
+    safePath.split(/[\\/]/).some(seg => seg.startsWith('.'))
   ) {
     sendJson(req, res, 403, { error: 'Forbidden' });
     return;
@@ -1824,6 +2095,7 @@ function serveStatic(req, res, pathname) {
   const headers = {
     'Content-Type': entry.contentType,
     ...BASE_SECURITY_HEADERS,
+    ...(entry.gzipped ? { 'Vary': 'Accept-Encoding' } : {}),
     'Cache-Control': entry.cacheControl,
     'ETag': entry.etag
   };
@@ -1846,6 +2118,13 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
     const method = req.method || 'GET';
+
+    // CSRF protection for state-changing API requests
+    if (pathname.startsWith('/api/') && method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+      if (!checkCsrfOrigin(req)) {
+        return sendJson(req, res, 403, { error: 'Cross-origin request blocked' });
+      }
+    }
 
     // Healthcheck
     if (pathname === '/healthz' && method === 'GET') {
@@ -1878,7 +2157,7 @@ const server = http.createServer(async (req, res) => {
         songbookTitle: formatSongbookTitle(bandName),
         appSlug: APP_BRAND.appSlug,
         hasEmergencyPassword: Boolean(verifier),
-        emergencyVerifier: member ? verifier : null,
+        emergencyVerifier: (member && !member.is_ghost) ? verifier : null,
         member,
         members: visibleMembers
       });
@@ -1899,16 +2178,20 @@ const server = http.createServer(async (req, res) => {
       if (adminPassword.trim().length < 3) {
         return sendJson(req, res, 400, { error: 'Choose an Admin password or PIN (at least 3 characters)' });
       }
+      const emergencyPlain = String(body.emergency_password || '').trim();
+      if (emergencyPlain.length > 0 && emergencyPlain.length < 3) {
+        return sendJson(req, res, 400, { error: 'Emergency Offline Password must be at least 3 characters (or leave blank)' });
+      }
       const slugBase = adminName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'admin';
       const desiredUsername = String(body.admin_username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
         || extractFirstNameUsername(adminName, slugBase);
       const adminRole = String(body.admin_role || 'Band Admin').trim().slice(0, 120) || 'Band Admin';
-      const avatarColor = String(body.avatar_color || '#f59e0b').trim().slice(0, 20);
-      const emergencyPlain = String(body.emergency_password || '').trim();
+      const avatarColor = normalizeHexColor(body.avatar_color);
       const includeSamples = body.include_samples !== false;
 
       const now = Date.now();
       const token = crypto.randomBytes(32).toString('hex');
+      const hashedAdminPw = await hashPasswordAsync(adminPassword);
 
       runInTransaction(() => {
         setAppMeta('band_name', bandName);
@@ -1918,19 +2201,17 @@ const server = http.createServer(async (req, res) => {
         db.prepare(`
           INSERT INTO members (id, username, name, role, avatar_color, password_hash, is_admin, is_ghost, created_at)
           VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?)
-        `).run(slugBase, desiredUsername, adminName, adminRole, avatarColor, hashPassword(adminPassword), now);
+        `).run(slugBase, desiredUsername, adminName, adminRole, avatarColor, hashedAdminPw, now);
 
         if (includeSamples) {
           seedStarterSamples([slugBase], slugBase);
         }
         setAppMeta('seeded_v1', String(now));
 
-        db.prepare('INSERT INTO sessions (token, member_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-          token, slugBase, now, now + SESSION_TTL_MS
-        );
+        STMTS.insertSession.run(token, slugBase, now, now + SESSION_TTL_MS);
       });
 
-      const createdAdmin = formatMemberRow(db.prepare('SELECT * FROM members WHERE id = ?').get(slugBase));
+      const createdAdmin = formatMemberRow(STMTS.getMemberById.get(slugBase));
       const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
       const verifier = getEmergencyVerifier();
       return sendJson(req, res, 201, {
@@ -1942,7 +2223,7 @@ const server = http.createServer(async (req, res) => {
         hasEmergencyPassword: Boolean(verifier),
         emergencyVerifier: verifier
       }, {
-        'Set-Cookie': `${APP_BRAND.sessionCookieName}=${token}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Lax`
+        'Set-Cookie': buildSessionCookie(req, token, maxAgeSec)
       });
     }
 
@@ -1978,7 +2259,8 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/auth/login' && method === 'POST') {
       const clientIp = getClientIp(req);
-      if (!checkLoginRateLimit(clientIp)) {
+      const ipKey = `ip:${clientIp}`;
+      if (!checkLoginRateLimit(ipKey)) {
         return sendJson(req, res, 429, { error: 'Too many failed sign-in attempts — please wait 5 minutes and try again' });
       }
       const body = await readJsonBody(req);
@@ -1986,12 +2268,18 @@ const server = http.createServer(async (req, res) => {
       const password = String(body.password || '');
       if (!loginInput) return sendJson(req, res, 400, { error: 'Enter your username (first name)' });
 
-      const row = db.prepare(
-        'SELECT * FROM members WHERE lower(username) = lower(?) OR lower(id) = lower(?) OR lower(name) = lower(?) LIMIT 1'
-      ).get(loginInput, loginInput, loginInput);
+      const acctKey = `acct:${loginInput.toLowerCase().slice(0, 64)}`;
+      if (!checkLoginRateLimit(acctKey)) {
+        return sendJson(req, res, 429, { error: 'Too many failed attempts for this account — please wait 5 minutes and try again' });
+      }
+
+      const row = STMTS.getMemberByLogin.get(loginInput, loginInput, loginInput);
       if (!row) {
-        recordLoginFailure(clientIp);
-        return sendJson(req, res, 404, { error: `User "${loginInput}" not found` });
+        // Uniform scrypt work + uniform 401 prevents hidden Ghost username timing/status enumeration
+        await verifyPasswordAsync(password, DUMMY_SCRYPT_HASH);
+        recordLoginFailure(ipKey);
+        recordLoginFailure(acctKey);
+        return sendJson(req, res, 401, { error: 'Invalid username or password' });
       }
 
       if (!row.password_hash) {
@@ -1999,37 +2287,38 @@ const server = http.createServer(async (req, res) => {
         if (password.trim().length < 3) {
           return sendJson(req, res, 400, { error: 'Choose a password or PIN (at least 3 characters)' });
         }
-        const hashed = hashPassword(password);
+        const hashed = await hashPasswordAsync(password);
         db.prepare('UPDATE members SET password_hash = ? WHERE id = ?').run(hashed, row.id);
       } else {
-        if (!verifyPassword(password, row.password_hash)) {
-          recordLoginFailure(clientIp);
-          return sendJson(req, res, 401, { error: 'Incorrect password' });
+        if (!(await verifyPasswordAsync(password, row.password_hash))) {
+          recordLoginFailure(ipKey);
+          recordLoginFailure(acctKey);
+          return sendJson(req, res, 401, { error: 'Invalid username or password' });
         }
       }
-      LOGIN_ATTEMPTS.delete(clientIp);
+      LOGIN_ATTEMPTS.delete(ipKey);
+      LOGIN_ATTEMPTS.delete(acctKey);
 
       const token = crypto.randomBytes(32).toString('hex');
       const now = Date.now();
-      db.prepare('INSERT INTO sessions (token, member_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-        token, row.id, now, now + SESSION_TTL_MS
-      );
-      const updatedMember = formatMemberRow(db.prepare('SELECT * FROM members WHERE id = ?').get(row.id));
+      STMTS.insertSession.run(token, row.id, now, now + SESSION_TTL_MS);
+      const updatedMember = formatMemberRow(STMTS.getMemberById.get(row.id));
       const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
       return sendJson(req, res, 200, {
         ok: true,
         token,
         member: updatedMember
       }, {
-        'Set-Cookie': `${APP_BRAND.sessionCookieName}=${token}; Path=/; Max-Age=${maxAgeSec}; HttpOnly; SameSite=Lax`
+        'Set-Cookie': buildSessionCookie(req, token, maxAgeSec)
       });
     }
 
     if (pathname === '/api/auth/logout' && method === 'POST') {
-      const token = getSessionToken(req);
-      if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+      for (const token of getCandidateSessionTokens(req)) {
+        STMTS.deleteSession.run(token);
+      }
       return sendJson(req, res, 200, { ok: true }, {
-        'Set-Cookie': `${APP_BRAND.sessionCookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`
+        'Set-Cookie': buildSessionCookie(req, '', 0)
       });
     }
 
@@ -2041,51 +2330,257 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, { ...getSnapshot(since, authMember), authMember });
     }
 
-    // Offline outbox batch sync (Requires Auth)
+    // Offline outbox batch sync (Requires Auth; enforces full per-item authorization parity & isolates bad items)
     if (pathname === '/api/sync' && method === 'POST') {
       const actor = requireAuth(req, res);
       if (!actor) return;
       const body = await readJsonBody(req);
-      const ops = Array.isArray(body.operations) ? body.operations : [];
+      const ops = (Array.isArray(body.operations) ? body.operations : []).slice(0, 1000);
+      const appliedSeqs = [];
+      const rejectedOps = [];
 
       runInTransaction(() => {
+        let vis = getVisibilityContext(actor);
         for (const op of ops) {
           if (!op || !op.type) continue;
-          if (op.type === 'upsert_song' && op.payload) {
-            const existing = op.payload.id ? STMTS.getSongById.get(String(op.payload.id)) : null;
-            if (!existing || actor.is_admin || !actor.is_ghost || existing.created_by === actor.id) {
-              upsertSong(op.payload, actor.id);
+          try {
+            if (op.type === 'upsert_song' && op.payload) {
+              const cleanId = op.payload.id ? sanitizeEntityId(op.payload.id, 'song') : '';
+              const existing = cleanId ? STMTS.getSongById.get(cleanId) : null;
+              if (existing && !vis.canEditSong(existing)) {
+                rejectedOps.push({ seq: op.seq, reason: 'Forbidden song edit' });
+                continue;
+              }
+              upsertSong({ ...op.payload, id: cleanId || undefined }, actor.id);
+              vis = getVisibilityContext(actor);
+            } else if (op.type === 'delete_song' && op.id) {
+              const existing = STMTS.getSongById.get(String(op.id));
+              if (existing && vis.canDeleteSong(existing)) {
+                STMTS.softDeleteSong.run(Date.now(), String(op.id));
+              } else {
+                rejectedOps.push({ seq: op.seq, reason: 'Forbidden song delete' });
+                continue;
+              }
+            } else if (op.type === 'upsert_member_song' && op.memberId && op.songId) {
+              const targetMemberId = String(op.memberId);
+              const targetSongId = String(op.songId);
+              const songRow = STMTS.getSongById.get(targetSongId);
+              if (
+                (targetMemberId === actor.id || actor.is_admin) &&
+                STMTS.getMemberById.get(targetMemberId) &&
+                songRow && !songRow.deleted && vis.canSeeSong(songRow)
+              ) {
+                upsertMemberSong(targetMemberId, targetSongId, op.payload || {});
+              } else {
+                rejectedOps.push({ seq: op.seq, reason: 'Forbidden member-song update' });
+                continue;
+              }
+            } else if (op.type === 'upsert_setlist' && op.payload) {
+              const cleanSlId = op.payload.id ? sanitizeEntityId(op.payload.id, 'set') : '';
+              const existingSl = cleanSlId ? STMTS.getSetlistById.get(cleanSlId) : null;
+              if (existingSl && !vis.canEditSetlist(existingSl)) {
+                rejectedOps.push({ seq: op.seq, reason: 'Forbidden setlist edit' });
+                continue;
+              }
+              upsertSetlist({ ...op.payload, id: cleanSlId || undefined }, actor);
+            } else if (op.type === 'delete_setlist' && op.id) {
+              const existingSl = STMTS.getSetlistById.get(String(op.id));
+              if (existingSl && vis.canEditSetlist(existingSl)) {
+                STMTS.softDeleteSetlist.run(Date.now(), String(op.id));
+              } else {
+                rejectedOps.push({ seq: op.seq, reason: 'Forbidden setlist delete' });
+                continue;
+              }
             }
-          } else if (op.type === 'delete_song' && op.id) {
-            const existing = STMTS.getSongById.get(String(op.id));
-            if (existing && (actor.is_admin || existing.created_by === actor.id)) {
-              STMTS.softDeleteSong.run(Date.now(), String(op.id));
-            }
-          } else if (op.type === 'upsert_member_song' && op.memberId && op.songId) {
-            const targetMemberId = String(op.memberId);
-            if (targetMemberId === actor.id || actor.is_admin) {
-              upsertMemberSong(targetMemberId, String(op.songId), op.payload || {});
-            }
-          } else if (op.type === 'upsert_setlist' && op.payload) {
-            const existingSl = op.payload.id ? STMTS.getSetlistById.get(String(op.payload.id)) : null;
-            if (actor.is_ghost) {
-              if (existingSl && existingSl.owner_id !== actor.id) continue;
-              upsertSetlist({ ...op.payload, owner_id: actor.id, is_shared: false });
-            } else {
-              upsertSetlist(op.payload);
-            }
-          } else if (op.type === 'delete_setlist' && op.id) {
-            const existingSl = STMTS.getSetlistById.get(String(op.id));
-            if (actor.is_ghost && (!existingSl || existingSl.owner_id !== actor.id)) continue;
-            STMTS.softDeleteSetlist.run(Date.now(), String(op.id));
+            if (op.seq !== undefined) appliedSeqs.push(op.seq);
+          } catch (opErr) {
+            rejectedOps.push({ seq: op.seq, reason: opErr.message || 'Operation failed' });
           }
         }
       });
 
-      const since = Number(body.since || 0) || 0;
+      const since = Math.max(0, Number(body.since || 0) || 0);
       return sendJson(req, res, 200, {
         ok: true,
-        applied: ops.length,
+        applied: appliedSeqs.length,
+        appliedSeqs,
+        rejectedOps,
+        ...getSnapshot(since, actor)
+      });
+    }
+
+    // Lossless Full JSON Songbook Backup Restore (preserves [tab] guitar riffs, setlists, and per-member keys/capos/notes)
+    if (pathname === '/api/backup/restore' && method === 'POST') {
+      const actor = requireAuth(req, res);
+      if (!actor) return;
+      const body = await readJsonBody(req);
+      const rawSongs = Array.isArray(body.songs) ? body.songs.slice(0, 3000) : [];
+      const rawSetlists = Array.isArray(body.setlists) ? body.setlists.slice(0, 500) : [];
+      const rawMemberSongs = Array.isArray(body.memberSongs) ? body.memberSongs.slice(0, 20000) : [];
+      const backupMembers = Array.isArray(body.members) ? body.members : [];
+      const duplicateMode = body.duplicate_mode || 'collection';
+
+      if (rawSongs.length === 0 && rawSetlists.length === 0) {
+        return sendJson(req, res, 400, { error: 'Backup JSON contains no songs or setlists to restore' });
+      }
+
+      let songsCreated = 0;
+      let songsUpdated = 0;
+      let songsLinked = 0;
+      let setlistsRestored = 0;
+      let memberPrefsRestored = 0;
+
+      runInTransaction(() => {
+        const vis = getVisibilityContext(actor);
+        const allLocalMembers = STMTS.allMembersOrdered.all();
+        const localById = new Map(allLocalMembers.map(m => [m.id, m]));
+        const localByUser = new Map(allLocalMembers.map(m => [String(m.username || '').toLowerCase(), m]));
+        const localByName = new Map(allLocalMembers.map(m => [String(m.name || '').toLowerCase(), m]));
+
+        // Map backup member IDs -> live local member IDs (Admin restores all matching bandmates; non-admin restores self)
+        const memberIdMap = new Map();
+        for (const bm of backupMembers) {
+          if (!bm || !bm.id) continue;
+          const match = localById.get(String(bm.id))
+            || localByUser.get(String(bm.username || '').toLowerCase())
+            || localByName.get(String(bm.name || '').toLowerCase());
+          if (match && (actor.is_admin || match.id === actor.id)) {
+            memberIdMap.set(String(bm.id), match.id);
+          }
+        }
+        memberIdMap.set(actor.id, actor.id);
+
+        const songIdMap = new Map();
+
+        for (const item of rawSongs) {
+          if (!item || item.deleted) continue;
+          const title = String(item.title || '').trim();
+          const content = String(item.content || '');
+          if (!title || !content.trim()) continue;
+          const artist = String(item.artist || '').trim();
+          const origId = item.id ? sanitizeEntityId(item.id, 'song') : '';
+
+          const existingById = origId ? STMTS.getSongById.get(origId) : null;
+          const visibleById = (existingById && !existingById.deleted && vis.canSeeSong(existingById)) ? existingById : null;
+          const existingByTA = STMTS.getSongByTitleArtist.get(title, artist);
+          const visibleByTA = (existingByTA && vis.canSeeSong(existingByTA)) ? existingByTA : null;
+          const existing = visibleById || visibleByTA;
+
+          const desiredCreator = (actor.is_admin && item.created_by && memberIdMap.has(String(item.created_by)))
+            ? memberIdMap.get(String(item.created_by))
+            : actor.id;
+
+          if (existing && duplicateMode === 'collection') {
+            songIdMap.set(String(item.id || existing.id), existing.id);
+            songsLinked++;
+          } else if (existing && duplicateMode === 'overwrite' && vis.canEditSong(existing)) {
+            const saved = upsertSong({
+              ...item,
+              id: existing.id,
+              title,
+              artist,
+              content, // Lossless: never strips Songwriter [tab]...[/tab] riff blocks!
+              add_to_collection: false
+            }, actor.id);
+            songIdMap.set(String(item.id || saved.id), saved.id);
+            songsUpdated++;
+          } else {
+            let finalTitle = title;
+            if (existing && duplicateMode === 'create') {
+              let suffix = 2;
+              let candidate = `${title} (Restored)`;
+              while (STMTS.getSongByTitleArtist.get(candidate, artist)) {
+                candidate = `${title} (Restored ${suffix++})`;
+              }
+              finalTitle = candidate;
+            }
+            const canReuseOrigId = origId && !existingById && duplicateMode !== 'create';
+            const saved = upsertSong({
+              ...item,
+              id: canReuseOrigId ? origId : undefined,
+              title: finalTitle,
+              artist,
+              content,
+              add_to_collection: rawMemberSongs.length === 0
+            }, desiredCreator);
+            songIdMap.set(String(item.id || saved.id), saved.id);
+            songsCreated++;
+          }
+        }
+
+        // Restore per-member collections, keys, capos, 2-col & private stage notes
+        for (const ms of rawMemberSongs) {
+          if (!ms || !ms.song_id) continue;
+          const mappedSongId = songIdMap.get(String(ms.song_id))
+            || (STMTS.getSongById.get(String(ms.song_id)) ? String(ms.song_id) : '');
+          if (!mappedSongId) continue;
+
+          let targetMemberId = memberIdMap.get(String(ms.member_id)) || '';
+          if (!targetMemberId && !actor.is_admin && rawMemberSongs.every(x => x.member_id === ms.member_id)) {
+            targetMemberId = actor.id;
+          }
+          if (!targetMemberId) continue;
+          if (!actor.is_admin && targetMemberId !== actor.id) continue;
+
+          const songRow = STMTS.getSongById.get(mappedSongId);
+          if (!songRow || songRow.deleted) continue;
+
+          upsertMemberSong(targetMemberId, mappedSongId, {
+            in_collection: ms.in_collection !== undefined ? Boolean(ms.in_collection) : true,
+            transpose: ms.transpose,
+            capo_override: ms.capo_override,
+            prefer_flats: ms.prefer_flats,
+            scroll_speed: ms.scroll_speed,
+            font_size: ms.font_size,
+            two_columns: ms.two_columns,
+            personal_notes: ms.personal_notes
+          });
+          memberPrefsRestored++;
+        }
+
+        // If backup came from an older version without memberSongs array, ensure restored songs land in actor's collection
+        if (rawMemberSongs.length === 0) {
+          for (const mappedSongId of songIdMap.values()) {
+            upsertMemberSong(actor.id, mappedSongId, { in_collection: true });
+          }
+        }
+
+        // Restore setlists (remapping song_ids to restored song IDs)
+        for (const sl of rawSetlists) {
+          if (!sl || sl.deleted || !sl.name) continue;
+          const mappedSongIds = (Array.isArray(sl.song_ids) ? sl.song_ids : [])
+            .map(sid => songIdMap.get(String(sid)) || (STMTS.getSongById.get(String(sid)) ? String(sid) : ''))
+            .filter(Boolean);
+          const origSlId = sl.id ? sanitizeEntityId(sl.id, 'set') : '';
+          const existingSl = origSlId ? STMTS.getSetlistById.get(origSlId) : null;
+          if (existingSl && !vis.canEditSetlist(existingSl)) continue;
+
+          const mappedOwner = (actor.is_admin && sl.owner_id && memberIdMap.has(String(sl.owner_id)))
+            ? memberIdMap.get(String(sl.owner_id))
+            : (sl.is_shared && !actor.is_ghost ? 'band' : actor.id);
+
+          upsertSetlist({
+            id: (existingSl && duplicateMode === 'create') ? undefined : (origSlId || undefined),
+            name: (existingSl && duplicateMode === 'create') ? `${sl.name} (Restored)` : sl.name,
+            owner_id: mappedOwner,
+            is_shared: actor.is_ghost ? false : Boolean(sl.is_shared),
+            gig_date: sl.gig_date || '',
+            notes: sl.notes || '',
+            song_ids: mappedSongIds
+          }, actor);
+          setlistsRestored++;
+        }
+      });
+
+      const since = Math.max(0, Number(body.since || 0) || 0);
+      return sendJson(req, res, 200, {
+        ok: true,
+        isBackupRestore: true,
+        created: songsCreated,
+        updated: songsUpdated,
+        linked: songsLinked,
+        setlistsRestored,
+        memberPrefsRestored,
         ...getSnapshot(since, actor)
       });
     }
@@ -2108,23 +2603,26 @@ const server = http.createServer(async (req, res) => {
       const id = existing ? `${slugBase}-${crypto.randomBytes(2).toString('hex')}` : slugBase;
       const desiredUsername = String(body.username || '').trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
         || extractFirstNameUsername(name, id);
-      const takenUser = db.prepare('SELECT id FROM members WHERE lower(username) = lower(?)').get(desiredUsername);
+      const takenUser = STMTS.getMemberByUsername.get(desiredUsername);
       if (takenUser) {
         return sendJson(req, res, 400, { error: `Login username "${desiredUsername}" is already in use` });
       }
       const role = String(body.role || 'Band Member').trim().slice(0, 120);
-      const avatar_color = String(body.avatar_color || '#f59e0b').trim().slice(0, 20);
+      const avatar_color = normalizeHexColor(body.avatar_color);
       const is_admin = body.is_admin ? 1 : 0;
       const is_ghost = (!is_admin && body.is_ghost) ? 1 : 0;
+      if (is_admin && (!body.password || String(body.password).trim().length < 3)) {
+        return sendJson(req, res, 400, { error: 'Admin accounts require an initial password (at least 3 characters)' });
+      }
       const password_hash = (body.password && String(body.password).trim().length >= 3)
-        ? hashPassword(String(body.password))
+        ? await hashPasswordAsync(String(body.password))
         : null;
       const now = Date.now();
       db.prepare(`
         INSERT INTO members (id, username, name, role, avatar_color, password_hash, is_admin, is_ghost, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(id, desiredUsername, name, role, avatar_color, password_hash, is_admin, is_ghost, now);
-      const member = formatMemberRow(db.prepare('SELECT * FROM members WHERE id = ?').get(id));
+      const member = formatMemberRow(STMTS.getMemberById.get(id));
       return sendJson(req, res, 201, { member });
     }
 
@@ -2136,7 +2634,7 @@ const server = http.createServer(async (req, res) => {
       if (!actor.is_admin && actor.id !== id) {
         return sendJson(req, res, 403, { error: 'Only admins can edit other users' });
       }
-      const existing = db.prepare('SELECT * FROM members WHERE id = ?').get(id);
+      const existing = STMTS.getMemberById.get(id);
       if (!existing) return sendJson(req, res, 404, { error: 'User not found' });
 
       const body = await readJsonBody(req);
@@ -2145,17 +2643,19 @@ const server = http.createServer(async (req, res) => {
       let username = existing.username || extractFirstNameUsername(name, id);
       if (body.username !== undefined && String(body.username).trim()) {
         username = String(body.username).trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
-        const taken = db.prepare('SELECT id FROM members WHERE lower(username) = lower(?) AND id != ?').get(username, id);
+        const taken = db.prepare('SELECT id FROM members WHERE username = ? COLLATE NOCASE AND id != ?').get(username, id);
         if (taken) return sendJson(req, res, 400, { error: `Login username "${username}" is already in use` });
       }
       const role = body.role !== undefined ? String(body.role).trim().slice(0, 120) : existing.role;
-      const avatar_color = body.avatar_color !== undefined ? String(body.avatar_color).trim().slice(0, 20) : existing.avatar_color;
+      const avatar_color = body.avatar_color !== undefined
+        ? normalizeHexColor(body.avatar_color, normalizeHexColor(existing.avatar_color))
+        : normalizeHexColor(existing.avatar_color);
 
       let is_admin = existing.is_admin;
       if (actor.is_admin && body.is_admin !== undefined) {
         const nextAdmin = body.is_admin ? 1 : 0;
         if (existing.is_admin && !nextAdmin) {
-          const adminCount = db.prepare('SELECT COUNT(*) AS c FROM members WHERE is_admin = 1').get().c;
+          const adminCount = STMTS.countAdmins.get().c;
           if (adminCount <= 1) {
             return sendJson(req, res, 400, { error: 'Cannot remove admin rights from the last remaining admin' });
           }
@@ -2171,12 +2671,18 @@ const server = http.createServer(async (req, res) => {
 
       let password_hash = existing.password_hash;
       if (body.clear_password && actor.is_admin) {
+        if (is_admin) {
+          return sendJson(req, res, 400, { error: 'Admin accounts cannot have a blank password' });
+        }
         password_hash = null;
       } else if (body.password !== undefined && String(body.password).length > 0) {
         if (String(body.password).trim().length < 3) {
           return sendJson(req, res, 400, { error: 'Password must be at least 3 characters' });
         }
-        password_hash = hashPassword(String(body.password));
+        password_hash = await hashPasswordAsync(String(body.password));
+      }
+      if (is_admin && !password_hash) {
+        return sendJson(req, res, 400, { error: 'Set a password before granting Admin access' });
       }
 
       db.prepare(`
@@ -2185,7 +2691,7 @@ const server = http.createServer(async (req, res) => {
         WHERE id = ?
       `).run(username, name, role, avatar_color, is_admin, is_ghost, password_hash, id);
 
-      const member = formatMemberRow(db.prepare('SELECT * FROM members WHERE id = ?').get(id));
+      const member = formatMemberRow(STMTS.getMemberById.get(id));
       return sendJson(req, res, 200, { member });
     }
 
@@ -2196,15 +2702,19 @@ const server = http.createServer(async (req, res) => {
       if (id === admin.id) {
         return sendJson(req, res, 400, { error: 'You cannot delete your own active admin account' });
       }
-      const existing = db.prepare('SELECT * FROM members WHERE id = ?').get(id);
+      const existing = STMTS.getMemberById.get(id);
       if (!existing) return sendJson(req, res, 404, { error: 'User not found' });
-      const count = db.prepare('SELECT COUNT(*) AS c FROM members').get().c;
+      const count = STMTS.countMembers.get().c;
       if (count <= 1) return sendJson(req, res, 400, { error: 'Cannot delete the last band member' });
 
-      db.prepare('DELETE FROM sessions WHERE member_id = ?').run(id);
-      db.prepare('DELETE FROM member_songs WHERE member_id = ?').run(id);
-      db.prepare('UPDATE songs SET created_by = ? WHERE created_by = ?').run(admin.id, id);
-      db.prepare('DELETE FROM members WHERE id = ?').run(id);
+      runInTransaction(() => {
+        db.prepare('DELETE FROM sessions WHERE member_id = ?').run(id);
+        db.prepare('DELETE FROM member_songs WHERE member_id = ?').run(id);
+        db.prepare('DELETE FROM setlists WHERE owner_id = ? AND is_shared = 0').run(id);
+        db.prepare("UPDATE setlists SET owner_id = 'band' WHERE owner_id = ? AND is_shared = 1").run(id);
+        db.prepare('UPDATE songs SET created_by = ? WHERE created_by = ?').run(admin.id, id);
+        db.prepare('DELETE FROM members WHERE id = ?').run(id);
+      });
       return sendJson(req, res, 200, { ok: true, id });
     }
 
@@ -2226,15 +2736,28 @@ const server = http.createServer(async (req, res) => {
       if (!body.title || !String(body.title).trim()) {
         return sendJson(req, res, 400, { error: 'Song title is required' });
       }
-      const targetOwner = (actor.is_admin && body.member_id) ? String(body.member_id) : actor.id;
-      const song = upsertSong({ ...body, add_to_collection: true }, targetOwner);
-      // Optional (Admin only): also add to selected bandmates' lists on creation
-      if (actor.is_admin && Array.isArray(body.share_with)) {
-        for (const mid of body.share_with) {
-          if (mid) upsertMemberSong(String(mid), song.id, { in_collection: true });
-        }
+      const targetOwner = (actor.is_admin && body.member_id && STMTS.getMemberById.get(String(body.member_id)))
+        ? String(body.member_id)
+        : actor.id;
+      const vis = getVisibilityContext(actor);
+      const requestedId = body.id ? sanitizeEntityId(body.id, 'song') : '';
+      const existingById = requestedId ? STMTS.getSongById.get(requestedId) : null;
+      if (existingById && !vis.canEditSong(existingById)) {
+        return sendJson(req, res, 403, { error: 'You do not have permission to overwrite that song' });
       }
-      const memberSong = db.prepare('SELECT * FROM member_songs WHERE member_id = ? AND song_id = ?').get(targetOwner, song.id);
+
+      const song = runInTransaction(() => {
+        const createdSong = upsertSong({ ...body, id: requestedId || undefined, add_to_collection: true }, targetOwner);
+        if (actor.is_admin && Array.isArray(body.share_with)) {
+          for (const mid of body.share_with) {
+            if (mid && STMTS.getMemberById.get(String(mid))) {
+              upsertMemberSong(String(mid), createdSong.id, { in_collection: true });
+            }
+          }
+        }
+        return createdSong;
+      });
+      const memberSong = STMTS.getMemberSong.get(targetOwner, song.id);
       return sendJson(req, res, 201, { song, memberSong: formatMemberSongRow(memberSong) });
     }
 
@@ -2306,8 +2829,7 @@ const server = http.createServer(async (req, res) => {
 
       // Fast in-memory lookup against visible band catalog & current member's collection
       const vis = getVisibilityContext(actor);
-      const allSongs = db.prepare('SELECT id, title, artist, source_url, created_by FROM songs WHERE deleted = 0').all()
-        .filter(vis.canSeeSong);
+      const allSongs = STMTS.catalogVisibleSongs.all().filter(vis.canSeeSong);
       const mySongIds = new Set(
         db.prepare('SELECT song_id FROM member_songs WHERE member_id = ? AND in_collection = 1')
           .all(actor.id)
@@ -2390,65 +2912,76 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/songs/import-pdf' && method === 'POST') {
       const actor = requireAuth(req, res);
       if (!actor) return;
-      const filename = url.searchParams.get('filename') || 'Song.pdf';
-      const duplicateMode = url.searchParams.get('duplicate_mode') || 'collection';
-      const targetOwner = (actor.is_admin && url.searchParams.get('member_id'))
-        ? String(url.searchParams.get('member_id'))
-        : actor.id;
-      let pdfBuf = await readRawBody(req);
-      if (!pdfBuf || pdfBuf.length < 32) {
-        return sendJson(req, res, 400, { error: 'Empty or invalid PDF upload' });
-      }
-      const { parsed, ocrUsed } = await parsePdfBufferWithOcrFallback(pdfBuf, filename);
-      // Explicitly release raw PDF buffer immediately after extraction
-      pdfBuf = null;
-
-      const existing = db.prepare(
-        'SELECT * FROM songs WHERE deleted = 0 AND LOWER(title) = LOWER(?) AND LOWER(artist) = LOWER(?) LIMIT 1'
-      ).get(String(parsed.title || '').trim(), String(parsed.artist || '').trim());
-
-      let savedSong;
-      let action = 'created';
-      if (existing && duplicateMode === 'collection') {
-        savedSong = formatSongRow(existing);
-        upsertMemberSong(targetOwner, existing.id, { in_collection: true });
-        if (!actor.is_ghost) db.prepare('UPDATE songs SET updated_at = ? WHERE id = ?').run(Date.now(), existing.id);
-        action = 'linked';
-      } else if (existing && duplicateMode === 'overwrite' && (actor.is_admin || !actor.is_ghost || existing.created_by === actor.id)) {
-        savedSong = upsertSong({ ...parsed, id: existing.id }, targetOwner);
-        upsertMemberSong(targetOwner, existing.id, { in_collection: true });
-        action = 'updated';
-      } else {
-        let createTitle = String(parsed.title || 'Imported PDF Song').trim();
-        const createArtist = String(parsed.artist || '').trim();
-        if (existing) {
-          let altTitle = `${createTitle} (PDF)`;
-          let suffixNum = 2;
-          while (STMTS.getSongByTitleArtist.get(altTitle, createArtist)) {
-            altTitle = `${createTitle} (PDF ${suffixNum++})`;
-          }
-          createTitle = altTitle;
+      await acquirePdfImportSlot();
+      try {
+        const filename = url.searchParams.get('filename') || 'Song.pdf';
+        const duplicateMode = url.searchParams.get('duplicate_mode') || 'collection';
+        const targetOwner = (actor.is_admin && url.searchParams.get('member_id') && STMTS.getMemberById.get(String(url.searchParams.get('member_id'))))
+          ? String(url.searchParams.get('member_id'))
+          : actor.id;
+        let pdfBuf = await readRawBody(req);
+        if (!pdfBuf || pdfBuf.length < 32) {
+          return sendJson(req, res, 400, { error: 'Empty or invalid PDF upload' });
         }
-        savedSong = upsertSong({ ...parsed, title: createTitle }, targetOwner);
-        upsertMemberSong(targetOwner, savedSong.id, { in_collection: true });
-      }
+        const { parsed, ocrUsed } = await parsePdfBufferWithOcrFallback(pdfBuf, filename);
+        // Explicitly release raw PDF buffer immediately after extraction
+        pdfBuf = null;
 
-      const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
-      return sendJson(req, res, 200, {
-        ok: true,
-        action,
-        ocrUsed,
-        pdfDiscarded: true,
-        song: savedSong,
-        ...getSnapshot(since, actor)
-      });
+        const vis = getVisibilityContext(actor);
+        const rawExisting = STMTS.getSongByTitleArtist.get(String(parsed.title || '').trim(), String(parsed.artist || '').trim());
+        const existing = (rawExisting && vis.canSeeSong(rawExisting)) ? rawExisting : null;
+
+        let savedSong;
+        let action = 'created';
+        if (existing && duplicateMode === 'collection') {
+          savedSong = formatSongRow(existing);
+          upsertMemberSong(targetOwner, existing.id, { in_collection: true });
+          if (!actor.is_ghost) STMTS.touchSongUpdatedAt.run(Date.now(), existing.id);
+          action = 'linked';
+        } else if (existing && duplicateMode === 'overwrite' && vis.canEditSong(existing)) {
+          savedSong = upsertSong({ ...parsed, id: existing.id }, targetOwner);
+          upsertMemberSong(targetOwner, existing.id, { in_collection: true });
+          action = 'updated';
+        } else {
+          let createTitle = String(parsed.title || 'Imported PDF Song').trim();
+          const createArtist = String(parsed.artist || '').trim();
+          if (existing) {
+            let altTitle = `${createTitle} (PDF)`;
+            let suffixNum = 2;
+            while (STMTS.getSongByTitleArtist.get(altTitle, createArtist)) {
+              altTitle = `${createTitle} (PDF ${suffixNum++})`;
+            }
+            createTitle = altTitle;
+          }
+          savedSong = upsertSong({ ...parsed, id: undefined, title: createTitle }, targetOwner);
+          upsertMemberSong(targetOwner, savedSong.id, { in_collection: true });
+        }
+
+        const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
+        return sendJson(req, res, 200, {
+          ok: true,
+          action,
+          ocrUsed,
+          pdfDiscarded: true,
+          song: savedSong,
+          ...getSnapshot(since, actor)
+        });
+      } finally {
+        releasePdfImportSlot();
+      }
     }
 
-    // Bulk import (Ultimate Guitar My Tabs HTML / JSON / Direct UG & Personal Tab URLs / Shared UG Playlists / Backup restore)
+    // Bulk import (Ultimate Guitar My Tabs HTML / JSON / Direct UG & Personal Tab URLs / Shared UG Playlists)
     if (pathname === '/api/songs/bulk-import' && method === 'POST') {
       const actor = requireAuth(req, res);
       if (!actor) return;
       const body = await readJsonBody(req);
+      if (Array.isArray(body.urls) && body.urls.length > 150) {
+        return sendJson(req, res, 413, { error: 'Too many URLs in one request (max 150 URLs per batch)' });
+      }
+      if (Array.isArray(body.songs) && body.songs.length > 1000) {
+        return sendJson(req, res, 413, { error: 'Too many songs in one request (max 1,000 per batch)' });
+      }
       const rawItems = Array.isArray(body.songs) ? [...body.songs] : [];
       if (Array.isArray(body.urls)) {
         for (const u of body.urls) {
@@ -2459,12 +2992,15 @@ const server = http.createServer(async (req, res) => {
             rawItems.push({ title: '', artist: '', transpose: urlTranspose, content: '', source_url: cleanU, needs_fetch: true });
           } else if (isAllowedUgPlaylistUrl(cleanU)) {
             const expanded = await expandUgPlaylistUrl(cleanU);
-            rawItems.push(...expanded);
+            rawItems.push(...expanded.slice(0, 200));
           }
         }
       }
-      const actorId = (actor.is_admin && body.member_id) ? String(body.member_id) : actor.id;
+      const actorId = (actor.is_admin && body.member_id && STMTS.getMemberById.get(String(body.member_id)))
+        ? String(body.member_id)
+        : actor.id;
       const duplicateMode = body.duplicate_mode || 'collection'; // 'collection' | 'overwrite' | 'create'
+      const vis = getVisibilityContext(actor);
 
       let created = 0;
       let updated = 0;
@@ -2474,17 +3010,9 @@ const server = http.createServer(async (req, res) => {
       let skipped = 0;
       const failedItems = [];
       const importedSongs = [];
+      const readyActions = [];
 
-      const applyMemberCollectionAndTranspose = (songId, transposeSteps) => {
-        const patch = { in_collection: true };
-        if (transposeSteps) {
-          patch.transpose = transposeSteps;
-          transposedCount++;
-        }
-        upsertMemberSong(actorId, songId, patch);
-      };
-
-      // Sequential polite fetching (420-640ms jittered gap) + automatic backoff/retry on 429/503
+      // Phase 1: Hydrate any remote URLs first (never block SQLite transactions during network I/O!)
       for (let idx = 0; idx < rawItems.length; idx++) {
         let item = rawItems[idx];
         if (!item) continue;
@@ -2494,18 +3022,21 @@ const server = http.createServer(async (req, res) => {
           item.transpose ?? item.ug_transpose ?? item.personal_transpose ?? ChordEngine.extractTransposeFromUrl(rawSrcUrl)
         );
         const srcUrl = ChordEngine.stripTransientTransposeFromUrl(rawSrcUrl);
-        const existingByUrl = srcUrl ? STMTS.getSongByUrl.get(srcUrl) : null;
+        const rawByUrl = srcUrl ? STMTS.getSongByUrl.get(srcUrl) : null;
+        const existingByUrl = (rawByUrl && vis.canSeeSong(rawByUrl)) ? rawByUrl : null;
 
         if (existingByUrl && duplicateMode === 'collection') {
-          applyMemberCollectionAndTranspose(existingByUrl.id, itemTranspose);
-          if (!actor.is_ghost) STMTS.touchSongUpdatedAt.run(Date.now(), existingByUrl.id);
-          linked++;
-          importedSongs.push(formatSongRow(existingByUrl));
+          readyActions.push({ kind: 'link_url', existing: existingByUrl, itemTranspose });
           continue;
         }
 
         const hasRealContent = Boolean(item.content && String(item.content).trim() && !String(item.content).startsWith('[Notes]\nImported metadata'));
         if (!hasRealContent && srcUrl) {
+          if (fetchedFromUG >= 150) {
+            skipped++;
+            failedItems.push({ title: String(item.title || srcUrl), artist: '', source_url: srcUrl, reason: 'Batch remote fetch cap (150) reached' });
+            continue;
+          }
           const isCachedInPreview = CATALOG_PREVIEW_CACHE.has(srcUrl);
           if (fetchedFromUG > 0 && !isCachedInPreview) {
             await sleep(420 + Math.floor(Math.random() * 220));
@@ -2547,79 +3078,108 @@ const server = http.createServer(async (req, res) => {
           continue;
         }
 
-        const title = String(item.title || item.song_name || 'Untitled').trim();
-        const artist = String(item.artist || item.artist_name || '').trim();
-        if (item.content && typeof ChordEngine.cleanStageChart === 'function') {
-          item.content = ChordEngine.cleanStageChart(item.content, { title, artist });
-        }
-        let finalTitle = title;
-        let existing = existingByUrl || STMTS.getSongByTitleArtist.get(finalTitle, artist);
+        readyActions.push({ kind: 'save', item, srcUrl, existingByUrl, itemTranspose });
+      }
 
-        const isPersonalArrangement = Boolean(
-          ChordEngine.isUgPersonalTabUrl(srcUrl) ||
-          (Array.isArray(item.tags) && item.tags.some(t => /^personal$/i.test(String(t))))
-        );
-
-        // If user saved two DIFFERENT UG versions/tabs of the same song, OR imported a custom UG Personal Tab when a standard catalog song exists, keep both!
-        if (
-          !existingByUrl &&
-          existing &&
-          duplicateMode === 'collection' &&
-          ((existing.source_url && srcUrl && existing.source_url !== srcUrl) ||
-            (isPersonalArrangement && existing.source_url !== srcUrl))
-        ) {
-          const typeLabel = isPersonalArrangement
-            ? 'Personal'
-            : ((Array.isArray(item.tags) && item.tags[0]) ? item.tags[0] : 'Alt');
-          let altTitle = `${finalTitle} (${typeLabel})`;
-          let suffixNum = 2;
-          while (STMTS.getSongByTitleArtist.get(altTitle, artist)) {
-            altTitle = `${finalTitle} (${typeLabel} ${suffixNum++})`;
+      // Phase 2: Commit all hydrated database writes in one atomic SQLite transaction (<10ms!)
+      runInTransaction(() => {
+        const applyMemberCollectionAndTranspose = (songId, transposeSteps) => {
+          const patch = { in_collection: true };
+          if (transposeSteps) {
+            patch.transpose = transposeSteps;
+            transposedCount++;
           }
-          finalTitle = altTitle;
-          existing = null;
-        }
+          upsertMemberSong(actorId, songId, patch);
+        };
 
-        if (existing && duplicateMode === 'collection') {
-          applyMemberCollectionAndTranspose(existing.id, itemTranspose);
-          if (!actor.is_ghost) STMTS.touchSongUpdatedAt.run(Date.now(), existing.id);
-          linked++;
-          importedSongs.push(formatSongRow(existing));
-        } else if (existing && duplicateMode === 'overwrite' && (actor.is_admin || !actor.is_ghost || existing.created_by === actor.id)) {
-          const s = upsertSong({
-            ...item,
-            id: existing.id,
-            title: finalTitle,
-            artist,
-            source_url: srcUrl || existing.source_url,
-            add_to_collection: true
-          }, actorId);
-          if (itemTranspose) applyMemberCollectionAndTranspose(s.id, itemTranspose);
-          updated++;
-          importedSongs.push(s);
-        } else {
-          if (existing && duplicateMode === 'create') {
-            const copyTag = (Array.isArray(item.tags) && item.tags[0]) ? item.tags[0] : 'Copy';
-            let altTitle = `${finalTitle} (${copyTag})`;
+        for (const act of readyActions) {
+          if (act.kind === 'link_url') {
+            applyMemberCollectionAndTranspose(act.existing.id, act.itemTranspose);
+            if (!actor.is_ghost) STMTS.touchSongUpdatedAt.run(Date.now(), act.existing.id);
+            linked++;
+            importedSongs.push(formatSongRow(act.existing));
+            continue;
+          }
+
+          const { item, srcUrl, existingByUrl, itemTranspose } = act;
+          const title = String(item.title || item.song_name || 'Untitled').trim();
+          const artist = String(item.artist || item.artist_name || '').trim();
+          if (item.content && !item.preserve_tabs && typeof ChordEngine.cleanStageChart === 'function') {
+            item.content = ChordEngine.cleanStageChart(item.content, { title, artist });
+          }
+          let finalTitle = title;
+          const rawByTA = STMTS.getSongByTitleArtist.get(finalTitle, artist);
+          const visibleByTA = (rawByTA && vis.canSeeSong(rawByTA)) ? rawByTA : null;
+          let existing = existingByUrl || visibleByTA;
+
+          const isPersonalArrangement = Boolean(
+            ChordEngine.isUgPersonalTabUrl(srcUrl) ||
+            (Array.isArray(item.tags) && item.tags.some(t => /^personal$/i.test(String(t))))
+          );
+
+          if (
+            !existingByUrl &&
+            existing &&
+            duplicateMode === 'collection' &&
+            ((existing.source_url && srcUrl && existing.source_url !== srcUrl) ||
+              (isPersonalArrangement && existing.source_url !== srcUrl))
+          ) {
+            const typeLabel = isPersonalArrangement
+              ? 'Personal'
+              : ((Array.isArray(item.tags) && item.tags[0]) ? item.tags[0] : 'Alt');
+            let altTitle = `${finalTitle} (${typeLabel})`;
             let suffixNum = 2;
             while (STMTS.getSongByTitleArtist.get(altTitle, artist)) {
-              altTitle = `${finalTitle} (${copyTag} ${suffixNum++})`;
+              altTitle = `${finalTitle} (${typeLabel} ${suffixNum++})`;
             }
             finalTitle = altTitle;
+            existing = null;
           }
-          const s = upsertSong({
-            ...item,
-            id: duplicateMode === 'create' ? undefined : item.id,
-            title: finalTitle,
-            artist,
-            source_url: srcUrl,
-            add_to_collection: true
-          }, actorId);
-          if (itemTranspose) applyMemberCollectionAndTranspose(s.id, itemTranspose);
-          created++;
-          importedSongs.push(s);
+
+          if (existing && duplicateMode === 'collection') {
+            applyMemberCollectionAndTranspose(existing.id, itemTranspose);
+            if (!actor.is_ghost) STMTS.touchSongUpdatedAt.run(Date.now(), existing.id);
+            linked++;
+            importedSongs.push(formatSongRow(existing));
+          } else if (existing && duplicateMode === 'overwrite' && vis.canEditSong(existing)) {
+            const s = upsertSong({
+              ...item,
+              id: existing.id,
+              title: finalTitle,
+              artist,
+              source_url: srcUrl || existing.source_url,
+              add_to_collection: true
+            }, actorId);
+            if (itemTranspose) applyMemberCollectionAndTranspose(s.id, itemTranspose);
+            updated++;
+            importedSongs.push(s);
+          } else {
+            if (existing && duplicateMode === 'create') {
+              const copyTag = (Array.isArray(item.tags) && item.tags[0]) ? item.tags[0] : 'Copy';
+              let altTitle = `${finalTitle} (${copyTag})`;
+              let suffixNum = 2;
+              while (STMTS.getSongByTitleArtist.get(altTitle, artist)) {
+                altTitle = `${finalTitle} (${copyTag} ${suffixNum++})`;
+              }
+              finalTitle = altTitle;
+            }
+            const reqId = (duplicateMode !== 'create' && item.id) ? sanitizeEntityId(item.id, 'song') : '';
+            const collision = reqId ? STMTS.getSongById.get(reqId) : null;
+            const safeNewId = (reqId && !collision) ? reqId : undefined;
+            const s = upsertSong({
+              ...item,
+              id: safeNewId,
+              title: finalTitle,
+              artist,
+              source_url: srcUrl,
+              add_to_collection: true
+            }, actorId);
+            if (itemTranspose) applyMemberCollectionAndTranspose(s.id, itemTranspose);
+            created++;
+            importedSongs.push(s);
+          }
         }
-      }
+      });
 
       const since = Math.max(0, Number(body.since || url.searchParams.get('since') || 0) || 0);
       return sendJson(req, res, 200, {
@@ -2637,13 +3197,17 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // Clear starter sample songs (Admin only)
+    // Clear starter sample songs & sample setlist (Admin only)
     if (pathname === '/api/songs/samples' && method === 'DELETE') {
       const admin = requireAdmin(req, res);
       if (!admin) return;
       const now = Date.now();
-      const info = db.prepare("UPDATE songs SET deleted = 1, content = '', tags = '[]', source_url = '', updated_at = ? WHERE is_sample = 1 AND deleted = 0").run(now);
-      return sendJson(req, res, 200, { ok: true, removed: info.changes, serverTime: now });
+      const removed = runInTransaction(() => {
+        const info = STMTS.softDeleteSampleSongs.run(now);
+        STMTS.softDeleteSampleSetlist.run(now);
+        return info.changes;
+      });
+      return sendJson(req, res, 200, { ok: true, removed, serverTime: now });
     }
 
     const songMatch = pathname.match(/^\/api\/songs\/([^/]+)$/);
@@ -2653,8 +3217,9 @@ const server = http.createServer(async (req, res) => {
         const actor = requireAuth(req, res);
         if (!actor) return;
         const existing = STMTS.getSongById.get(songId);
-        if (!existing) return sendJson(req, res, 404, { error: 'Song not found' });
-        if (actor.is_ghost && !actor.is_admin && existing.created_by !== actor.id) {
+        if (!existing || existing.deleted) return sendJson(req, res, 404, { error: 'Song not found' });
+        const vis = getVisibilityContext(actor);
+        if (!vis.canEditSong(existing)) {
           return sendJson(req, res, 403, { error: 'Ghost accounts can only edit their own personal songs — use Save as Copy instead' });
         }
         const body = await readJsonBody(req);
@@ -2666,7 +3231,8 @@ const server = http.createServer(async (req, res) => {
         if (!actor) return;
         const existing = STMTS.getSongById.get(songId);
         if (!existing) return sendJson(req, res, 404, { error: 'Song not found' });
-        if (!actor.is_admin && existing.created_by !== actor.id) {
+        const vis = getVisibilityContext(actor);
+        if (!vis.canDeleteSong(existing)) {
           return sendJson(req, res, 403, { error: 'Only admins or the song creator can delete this song' });
         }
         const now = Date.now();
@@ -2687,12 +3253,20 @@ const server = http.createServer(async (req, res) => {
       if (memberId !== actor.id && !actor.is_admin) {
         return sendJson(req, res, 403, { error: 'You can only add or modify songs in your own personal collection' });
       }
+      if (!STMTS.getMemberById.get(memberId)) {
+        return sendJson(req, res, 404, { error: 'Member not found' });
+      }
+      const songRow = STMTS.getSongById.get(songId);
+      const vis = getVisibilityContext(actor);
+      if (!songRow || songRow.deleted || !vis.canSeeSong(songRow)) {
+        return sendJson(req, res, 404, { error: 'Song not found' });
+      }
 
       const memberSong = upsertMemberSong(memberId, songId, body);
       return sendJson(req, res, 200, { memberSong });
     }
 
-    // Setlists API (Requires Auth; Band members manage shared setlists; Ghost users view shared setlists read-only)
+    // Setlists API (Requires Auth; Band members manage shared setlists & own personal setlists; Ghost users view shared setlists read-only)
     if (pathname === '/api/setlists' && method === 'GET') {
       const viewer = requireAuth(req, res);
       if (!viewer) return;
@@ -2710,10 +3284,13 @@ const server = http.createServer(async (req, res) => {
       if (!body.name || !String(body.name).trim()) {
         return sendJson(req, res, 400, { error: 'Setlist name is required' });
       }
-      const payload = actor.is_ghost
-        ? { ...body, owner_id: actor.id, is_shared: false }
-        : body;
-      const setlist = upsertSetlist(payload);
+      const vis = getVisibilityContext(actor);
+      const reqSlId = body.id ? sanitizeEntityId(body.id, 'set') : '';
+      const existingSl = reqSlId ? STMTS.getSetlistById.get(reqSlId) : null;
+      if (existingSl && !vis.canEditSetlist(existingSl)) {
+        return sendJson(req, res, 403, { error: 'You do not have permission to modify that setlist' });
+      }
+      const setlist = upsertSetlist({ ...body, id: reqSlId || undefined }, actor);
       return sendJson(req, res, 201, { setlist });
     }
 
@@ -2723,26 +3300,26 @@ const server = http.createServer(async (req, res) => {
       if (method === 'PUT') {
         const actor = requireAuth(req, res);
         if (!actor) return;
-        const existingSl = db.prepare('SELECT * FROM setlists WHERE id = ?').get(setlistId);
-        if (actor.is_ghost && existingSl && existingSl.owner_id !== actor.id) {
-          return sendJson(req, res, 403, { error: 'Ghost accounts can view shared band setlists, and can only edit their own personal setlists' });
+        const existingSl = STMTS.getSetlistById.get(setlistId);
+        const vis = getVisibilityContext(actor);
+        if (existingSl && !vis.canEditSetlist(existingSl)) {
+          return sendJson(req, res, 403, { error: 'You only have permission to edit shared band setlists or your own personal setlists' });
         }
         const body = await readJsonBody(req);
-        const payload = actor.is_ghost
-          ? { ...body, id: setlistId, owner_id: actor.id, is_shared: false }
-          : { ...body, id: setlistId };
-        const setlist = upsertSetlist(payload);
+        const setlist = upsertSetlist({ ...body, id: setlistId }, actor);
         return sendJson(req, res, 200, { setlist });
       }
       if (method === 'DELETE') {
         const actor = requireAuth(req, res);
         if (!actor) return;
-        const existingSl = db.prepare('SELECT * FROM setlists WHERE id = ?').get(setlistId);
-        if (actor.is_ghost && (!existingSl || existingSl.owner_id !== actor.id)) {
-          return sendJson(req, res, 403, { error: 'Ghost accounts cannot delete shared band setlists' });
+        const existingSl = STMTS.getSetlistById.get(setlistId);
+        if (!existingSl) return sendJson(req, res, 404, { error: 'Setlist not found' });
+        const vis = getVisibilityContext(actor);
+        if (!vis.canEditSetlist(existingSl)) {
+          return sendJson(req, res, 403, { error: 'You do not have permission to delete this setlist' });
         }
         const now = Date.now();
-        db.prepare('UPDATE setlists SET deleted = 1, updated_at = ? WHERE id = ?').run(now, setlistId);
+        STMTS.softDeleteSetlist.run(now, setlistId);
         return sendJson(req, res, 200, { ok: true, id: setlistId, updated_at: now });
       }
     }

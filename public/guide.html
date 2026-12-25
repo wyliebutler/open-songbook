@@ -206,7 +206,7 @@
   <div class="wrap">
     <div class="top-actions">
       <a href="/" class="btn primary" id="guide-back-link">← Back to Songbook</a>
-      <button type="button" class="btn" onclick="window.print()">🖨 Print / Save as PDF</button>
+      <button type="button" class="btn" id="guide-print-btn">🖨 Print / Save as PDF</button>
     </div>
 
     <div class="hero">
@@ -340,35 +340,6 @@
       </ul>
     </section>
   </div>
-  <script>
-    (function () {
-      const origin = window.location.origin || '/';
-      const hostLabel = window.location.host || origin;
-      const urlLink = document.getElementById('guide-url-link');
-      const hostInline = document.getElementById('guide-host-inline');
-      if (urlLink) {
-        urlLink.href = origin;
-        urlLink.textContent = hostLabel;
-      }
-      if (hostInline) {
-        hostInline.textContent = hostLabel;
-      }
-      function applyTitle(songbookTitle) {
-        if (!songbookTitle) return;
-        document.title = songbookTitle + ' — Band Member Quick Guide';
-        const hero = document.getElementById('guide-hero-title');
-        const back = document.getElementById('guide-back-link');
-        if (hero) hero.textContent = songbookTitle + ' — Band Quick Guide';
-        if (back) back.textContent = '← Back to ' + songbookTitle;
-        document.querySelectorAll('.js-songbook-name').forEach((el) => {
-          el.textContent = songbookTitle;
-        });
-      }
-      fetch('/api/auth/me', { credentials: 'same-origin' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => { if (d && d.songbookTitle) applyTitle(d.songbookTitle); })
-        .catch(() => {});
-    })();
-  </script>
+  <script src="/js/guide.js?v=1.24.0"></script>
 </body>
 </html>

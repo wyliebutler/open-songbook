@@ -39,7 +39,7 @@ jobs:
             console.log('Verified 0 npm dependencies in package.json');
           "
 
-      - name: Run 26-test unit + ephemeral server E2E suite
+      - name: Run 28-test unit + ephemeral server E2E suite
         run: npm test
 
   docker:

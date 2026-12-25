@@ -569,15 +569,24 @@
 
     const doc = await loadingTask.promise;
     try {
+      if (doc.numPages > 24) {
+        throw new Error(`PDF has ${doc.numPages} pages (max 24 pages per chord sheet)`);
+      }
       const pagesRawSpans = [];
       for (let p = 1; p <= doc.numPages; p++) {
         const page = await doc.getPage(p);
         const viewport = page.getViewport({ scale: 1 });
+        if (viewport.width > 2000 || viewport.height > 2800) {
+          try { page.cleanup(); } catch {}
+          throw new Error('PDF page dimensions exceed maximum supported sheet size');
+        }
         const tc = await page.getTextContent();
         try { page.cleanup(); } catch {}
 
         const rawSpans = [];
-        for (const it of tc.items) {
+        const maxItems = Math.min(tc.items.length, 15000);
+        for (let idx = 0; idx < maxItems; idx++) {
+          const it = tc.items[idx];
           if (!it || typeof it.str !== 'string' || it.str.length === 0) continue;
           const x = Number(it.transform?.[4] || 0);
           const y = Number(it.transform?.[5] || 0);
@@ -597,10 +606,15 @@
   let browserPdfJsPromise = null;
   async function loadBrowserPdfJs() {
     if (!browserPdfJsPromise) {
-      browserPdfJsPromise = import('/vendor/pdfjs/pdf.min.mjs').then((mod) => {
-        mod.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
-        return mod;
-      });
+      browserPdfJsPromise = import('/vendor/pdfjs/pdf.min.mjs')
+        .then((mod) => {
+          mod.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+          return mod;
+        })
+        .catch((err) => {
+          browserPdfJsPromise = null;
+          throw err;
+        });
     }
     return browserPdfJsPromise;
   }

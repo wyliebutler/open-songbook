@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-  <link rel="stylesheet" href="/css/styles.css?v=1.23.0" />
+  <link rel="stylesheet" href="/css/styles.css?v=1.24.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -29,7 +29,7 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <span class="brand-title" id="brand-title-text">OPEN</span>
-              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.23.0</span>
+              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.24.0</span>
             </div>
             <span class="brand-sub" id="brand-sub-text">SONGBOOK</span>
           </div>
@@ -213,8 +213,8 @@
               </div>
 
               <div class="control-cluster stage-secondary-ctrl" title="Text size &amp; per-song 2-column tablet fit">
-                <button id="btn-font-down" class="cluster-btn">A−</button>
-                <button id="btn-font-up" class="cluster-btn">A+</button>
+                <button id="btn-font-down" class="cluster-btn" aria-label="Decrease font size">A−</button>
+                <button id="btn-font-up" class="cluster-btn" aria-label="Increase font size">A+</button>
                 <button id="btn-toggle-cols" class="cluster-btn" title="2-Column Stage View (remembered per song)">2-Col</button>
               </div>
 
@@ -301,14 +301,14 @@
     </div>
     <div id="popover-svg-wrap" class="popover-svg-wrap"></div>
     <div class="popover-controls">
-      <button id="btn-prev-voicing" class="cluster-btn">◀</button>
+      <button id="btn-prev-voicing" class="cluster-btn" aria-label="Previous chord voicing">◀</button>
       <span id="popover-voicing-label" class="voicing-count">1 / 2</span>
-      <button id="btn-next-voicing" class="cluster-btn">▶</button>
+      <button id="btn-next-voicing" class="cluster-btn" aria-label="Next chord voicing">▶</button>
     </div>
   </div>
 
   <!-- MODAL 1: Add / Edit Song (Original Songwriter Studio + Raw UG Text Mode) -->
-  <div id="modal-song-editor" class="modal-overlay hidden">
+  <div id="modal-song-editor" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="editor-modal-title">
     <div class="modal-card modal-studio">
       <div class="modal-header">
         <div class="studio-header-left">
@@ -318,7 +318,7 @@
             <button type="button" id="tab-btn-raw" class="tab-btn">{ } Raw Text / UG</button>
           </div>
         </div>
-        <button class="icon-btn-sm" data-close-modal="modal-song-editor">×</button>
+        <button type="button" class="icon-btn-sm" data-close-modal="modal-song-editor" aria-label="Close">×</button>
       </div>
       <form id="form-song-editor" class="modal-body studio-body">
         <input type="hidden" id="edit-song-id" />
@@ -447,11 +447,11 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 2: Foolproof Ultimate Guitar Song Finder & Importer -->
-  <div id="modal-ug-import" class="modal-overlay hidden">
+  <div id="modal-ug-import" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Import Songs">
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <h2>Import Songs — Ultimate Guitar, Chordie.com &amp; PDFs</h2>
-        <button class="icon-btn-sm" data-close-modal="modal-ug-import">×</button>
+        <button type="button" class="icon-btn-sm" data-close-modal="modal-ug-import" aria-label="Close">×</button>
       </div>
       <div class="modal-body">
         <div class="import-tabs" style="flex-wrap:wrap">
@@ -626,11 +626,11 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 7: Friendly Band Quick-Start & UG Import Guide -->
-  <div id="modal-help" class="modal-overlay hidden">
+  <div id="modal-help" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-heading">
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <h2 id="help-modal-heading">Songbook — Band Quick Guide</h2>
-        <button class="icon-btn-sm" data-close-modal="modal-help">×</button>
+        <button type="button" class="icon-btn-sm" data-close-modal="modal-help" aria-label="Close">×</button>
       </div>
       <div class="modal-body">
         <div class="help-grid">
@@ -682,11 +682,11 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 3: My Account & Admin Full User CRUD Manager -->
-  <div id="modal-members" class="modal-overlay hidden">
+  <div id="modal-members" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="members-modal-heading">
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <h2 id="members-modal-heading">Account &amp; Band Users</h2>
-        <button class="icon-btn-sm" data-close-modal="modal-members">×</button>
+        <button type="button" class="icon-btn-sm" data-close-modal="modal-members" aria-label="Close">×</button>
       </div>
       <div class="modal-body">
         <!-- Signed-in Account Banner -->
@@ -791,7 +791,7 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 8: First-Run Songbook Setup Wizard (Only shown when database has 0 users) -->
-  <div id="modal-setup" class="modal-overlay hidden">
+  <div id="modal-setup" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Set Up Your Songbook">
     <div class="modal-card setup-card">
       <div class="modal-header">
         <h2>Welcome — Set Up Your Songbook</h2>
@@ -824,7 +824,7 @@ Rolling down the highway at the break of day..."></textarea>
           </label>
           <label class="field span-2">
             <span>Emergency Offline Stage Password (Optional)</span>
-            <input type="password" id="setup-emergency-password" autocomplete="new-password" placeholder="Optional offline stage unlock..." />
+            <input type="password" id="setup-emergency-password" autocomplete="new-password" minlength="3" placeholder="Optional offline stage unlock (3+ chars)..." />
           </label>
         </div>
 
@@ -843,7 +843,7 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 5: Persistent Sign-In Screen (365-Day Remembered Session) -->
-  <div id="modal-login" class="modal-overlay hidden">
+  <div id="modal-login" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="login-modal-heading">
     <div class="modal-card">
       <div class="modal-header">
         <h2 id="login-modal-heading">Sign In to Songbook</h2>
@@ -873,11 +873,11 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 6: Add Song to Bandmates' Lists -->
-  <div id="modal-share-song" class="modal-overlay hidden">
+  <div id="modal-share-song" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Add Song to Bandmates' Lists">
     <div class="modal-card">
       <div class="modal-header">
         <h2>Add Song to Bandmates’ Lists</h2>
-        <button class="icon-btn-sm" data-close-modal="modal-share-song">×</button>
+        <button type="button" class="icon-btn-sm" data-close-modal="modal-share-song" aria-label="Close">×</button>
       </div>
       <form id="form-share-song" class="modal-body">
         <p class="helper-text" id="share-song-helper">
@@ -897,11 +897,11 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 4: Create / Edit Setlist -->
-  <div id="modal-setlist" class="modal-overlay hidden">
+  <div id="modal-setlist" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="setlist-modal-title">
     <div class="modal-card modal-wide">
       <div class="modal-header">
         <h2 id="setlist-modal-title">New Setlist</h2>
-        <button class="icon-btn-sm" data-close-modal="modal-setlist">×</button>
+        <button type="button" class="icon-btn-sm" data-close-modal="modal-setlist" aria-label="Close">×</button>
       </div>
       <form id="form-setlist" class="modal-body">
         <input type="hidden" id="edit-setlist-id" />
@@ -953,11 +953,11 @@ Rolling down the highway at the break of day..."></textarea>
   </div>
 
   <!-- MODAL 7: Quick 1-Tap Add Song to Setlist -->
-  <div id="modal-quick-setlist" class="modal-overlay hidden">
+  <div id="modal-quick-setlist" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Add to Setlist">
     <div class="modal-card">
       <div class="modal-header">
         <h2>Add to Setlist</h2>
-        <button class="icon-btn-sm" data-close-modal="modal-quick-setlist">×</button>
+        <button type="button" class="icon-btn-sm" data-close-modal="modal-quick-setlist" aria-label="Close">×</button>
       </div>
       <div class="modal-body">
         <p class="helper-text">
@@ -976,11 +976,11 @@ Rolling down the highway at the break of day..."></textarea>
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/js/brand-config.js?v=1.23.0"></script>
-  <script src="/js/chord-engine.js?v=1.23.0"></script>
-  <script src="/js/pdf-song-parser.js?v=1.23.0"></script>
-  <script src="/js/offline-db.js?v=1.23.0"></script>
-  <script src="/js/songwriter-editor.js?v=1.23.0"></script>
-  <script src="/js/app.js?v=1.23.0"></script>
+  <script src="/js/brand-config.js?v=1.24.0"></script>
+  <script src="/js/chord-engine.js?v=1.24.0"></script>
+  <script src="/js/pdf-song-parser.js?v=1.24.0"></script>
+  <script src="/js/offline-db.js?v=1.24.0"></script>
+  <script src="/js/songwriter-editor.js?v=1.24.0"></script>
+  <script src="/js/app.js?v=1.24.0"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.23.0';
+  const CLIENT_APP_VERSION = '1.24.0';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -23,9 +23,20 @@
   function loadCachedEmergencyVerifier() {
     try {
       const parsed = JSON.parse(localStorage.getItem(sKey('emergency_verifier')) || 'null');
-      if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') return parsed;
+      if (parsed && typeof parsed.salt === 'string' && typeof parsed.hash === 'string') {
+        return {
+          salt: parsed.salt,
+          hash: parsed.hash,
+          rounds: Math.max(1, Math.min(250000, Number(parsed.rounds) || 1))
+        };
+      }
     } catch {}
     return null;
+  }
+
+  function safeHexColor(val, fallback = '#f59e0b') {
+    const s = String(val || '').trim();
+    return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : fallback;
   }
 
   // Pure-JS FIPS 180-4 SHA-256 (works offline in every browser/WebView without storing any plaintext secret)
@@ -95,8 +106,9 @@
     bandName: localStorage.getItem(sKey('band_name')) || BRAND.defaultBandName || 'Open Songbook',
     hasEmergencyPassword: Boolean(loadCachedEmergencyVerifier()),
     emergencyVerifier: loadCachedEmergencyVerifier(),
-    authToken: localStorage.getItem(sKey('auth_token')) || '',
+    authToken: '',
     authMember: (() => {
+      try { localStorage.removeItem(sKey('auth_token')); } catch {}
       try { return JSON.parse(localStorage.getItem(sKey('auth_member')) || 'null'); } catch { return null; }
     })(),
     activeMemberId: localStorage.getItem(sKey('active_member')) || '',
@@ -204,9 +216,18 @@
     return Boolean(state.authMember && state.authMember.is_admin);
   }
 
+  function verifyEmergencyPassword(plainPassword, verifier) {
+    if (!verifier || !verifier.salt || !verifier.hash) return false;
+    const rounds = Math.max(1, Math.min(250000, Number(verifier.rounds) || 1));
+    let h = sha256Hex(`${verifier.salt}:${String(plainPassword)}`);
+    for (let i = 1; i < rounds; i++) {
+      h = sha256Hex(h);
+    }
+    return h === verifier.hash;
+  }
+
   async function authFetch(url, opts = {}) {
     const headers = { ...(opts.headers || {}) };
-    if (state.authToken) headers['Authorization'] = `Bearer ${state.authToken}`;
     const res = await fetch(url, {
       ...opts,
       credentials: 'same-origin',
@@ -219,13 +240,9 @@
     return res;
   }
 
-  function setLocalAuth(token, member) {
-    state.authToken = token || '';
-    if (token) {
-      localStorage.setItem(sKey('auth_token'), token);
-    } else {
-      localStorage.removeItem(sKey('auth_token'));
-    }
+  function setLocalAuth(_token, member) {
+    state.authToken = '';
+    try { localStorage.removeItem(sKey('auth_token')); } catch {}
     state.authMember = member;
     state.activeMemberId = member.id;
     localStorage.setItem(sKey('auth_member'), JSON.stringify(member));
@@ -323,7 +340,8 @@
     s._idxVer = s.updated_at;
   }
 
-  function rebuildIndexes() {
+  function rebuildIndexes(opts = null) {
+    const skipSort = Boolean(opts && opts.skipSort);
     state.libraryDirty = true;
     state.memberById.clear();
     state.collectionCountByMemberId.clear();
@@ -332,7 +350,9 @@
     state.ownersBySongId.clear();
 
     // Keep master catalog sorted once by Title using fast Intl.Collator so Title lists need 0 sorting on switch
-    state.songs.sort((a, b) => compareText(a.title, b.title));
+    if (!skipSort) {
+      state.songs.sort((a, b) => compareText(a.title, b.title));
+    }
 
     for (const m of state.members) {
       state.memberById.set(m.id, m);
@@ -397,7 +417,7 @@
     rebuildIndexes();
 
     if (state.authMember) {
-      const wasEmergency = Boolean(state.authMember.is_offline_emergency && !state.authToken);
+      const wasEmergency = Boolean(state.authMember.is_offline_emergency);
       const refreshedMe = state.members.find(m => m.id === state.authMember.id);
       if (refreshedMe) {
         state.authMember = wasEmergency ? { ...refreshedMe, is_offline_emergency: true } : refreshedMe;
@@ -535,11 +555,17 @@
       const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       $('sync-badge').title = `Offline Ready • v${CLIENT_APP_VERSION} • ${state.songs.length} songs cached • Last synced ${timeStr}`;
       return fresh;
-    } catch {
+    } catch (err) {
+      if (err && err.status === 401 && navigator.onLine) {
+        if (!state.authMember?.is_offline_emergency) {
+          clearLocalAuth();
+        }
+        openLoginModal();
+      }
       if (!skipUnchangedRender) {
         const local = await window.OfflineDB.loadLocalState();
         hydrateState(local);
-        return local;
+        return { ...local, syncFailed: true, status: err?.status || 0 };
       }
       return null;
     } finally {
@@ -559,6 +585,14 @@
         const reg = await navigator.serviceWorker.getRegistration();
         if (reg) await reg.update();
       } catch {}
+    }
+    if (fresh && fresh.syncFailed) {
+      if (fresh.status === 401) {
+        showToast('Sign in to sync your offline changes with the band server');
+      } else {
+        showToast(`Server unreachable — working offline (${state.songs.length} songs cached)`);
+      }
+      return;
     }
     if (fresh && fresh.serverAppVersion && fresh.serverAppVersion !== CLIENT_APP_VERSION) {
       showToast('New Songbook update downloaded — reloading...');
@@ -600,7 +634,7 @@
     const m = getActiveMember();
     const av = $('active-member-avatar');
     av.textContent = initials(m.name);
-    av.style.background = m.avatar_color || '#f59e0b';
+    av.style.background = safeHexColor(m.avatar_color);
     $('active-member-name').textContent = firstName(m.name) + (m.is_admin ? ' ★' : '');
     $('import-target-member').textContent = `${firstName(m.name)}'s`;
     $('notes-member-name').textContent = firstName(m.name);
@@ -628,7 +662,7 @@
       return `
         <button class="nav-item ${isActive ? 'active' : ''}" data-filter="${escapeHtml(mode)}">
           <span class="nav-label">
-            <span class="avatar-sm" style="width:20px;height:20px;font-size:9.5px;background:${escapeHtml(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
+            <span class="avatar-sm" style="width:20px;height:20px;font-size:9.5px;background:${safeHexColor(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
             <span>${escapeHtml(firstName(m.name))}${youTag}${ghostBadge}</span>
           </span>
           <span class="nav-count">${count}</span>
@@ -846,20 +880,16 @@
       };
 
       const scoreSong = (s) => {
-        const myMs = getMemberSong(state.activeMemberId, s.id);
-        const effCapo = myMs.capo_override !== null && myMs.capo_override !== undefined
-          ? Number(myMs.capo_override)
-          : Number(s.capo || 0);
-        const prefFlats = window.ChordEngine.shouldPreferFlats(s.original_key, myMs.transpose || 0, myMs.prefer_flats);
-        const effKey = (s.original_key
-          ? window.ChordEngine.transposeChord(s.original_key, myMs.transpose || 0, prefFlats)
-          : '').toLowerCase();
-
-        if (keyQueryMatch) {
+        if (keyQueryMatch || capoQueryMatch) {
+          const myMs = getMemberSong(state.activeMemberId, s.id);
+          if (capoQueryMatch) {
+            const effCapo = myMs.capo_override !== null && myMs.capo_override !== undefined
+              ? Number(myMs.capo_override)
+              : Number(s.capo || 0);
+            return effCapo === Number(capoQueryMatch[1]) ? 100 : 0;
+          }
+          const effKey = (getEffectivePlayedKey(s) || '').toLowerCase();
           return effKey === keyQueryMatch[1].toLowerCase() ? 100 : 0;
-        }
-        if (capoQueryMatch) {
-          return effCapo === Number(capoQueryMatch[1]) ? 100 : 0;
         }
 
         ensureSongIndex(s);
@@ -963,7 +993,7 @@
         : `In collection: ${owners.map(m => m.name).join(', ')}`
     );
     song._ownerPillsHtml = shownOwners.map(m =>
-      `<span class="owner-name-pill" title="${escapedTooltip}"><span class="owner-dot" style="background:${escapeHtml(m.avatar_color || '#f59e0b')}"></span>${escapeHtml(firstName(m.name))}</span>`
+      `<span class="owner-name-pill" title="${escapedTooltip}"><span class="owner-dot" style="background:${safeHexColor(m.avatar_color)}"></span>${escapeHtml(firstName(m.name))}</span>`
     ).join('') + (extraCount > 0 ? `<span class="owner-name-pill" title="${escapedTooltip}">+${extraCount}</span>` : '');
     return song._ownerPillsHtml;
   }
@@ -983,7 +1013,8 @@
     const playedKey = getEffectivePlayedKey(song);
     const ownerPillsHtml = getCachedOwnerPillsHtml(song);
 
-    const starBtnHtml = `<button class="card-star-btn ${inMine ? 'starred' : ''}" data-star-song="${escapeHtml(song.id)}" title="${inMine ? 'In your personal collection (tap to remove from My Collection)' : 'Add to your personal collection'}">${inMine ? '★' : '☆'}</button>`;
+    const starLabel = inMine ? 'In your personal collection (tap to remove from My Collection)' : 'Add to your personal collection';
+    const starBtnHtml = `<button type="button" class="card-star-btn ${inMine ? 'starred' : ''}" data-star-song="${escapeHtml(song.id)}" aria-pressed="${inMine}" aria-label="${starLabel}" title="${starLabel}">${inMine ? '★' : '☆'}</button>`;
     const badgesHtml =
       (playedKey ? `<span class="mini-badge key">Key ${escapeHtml(playedKey)}</span>` : '') +
       (effectiveCapo > 0 ? `<span class="mini-badge">Capo ${effectiveCapo}</span>` : '') +
@@ -1014,11 +1045,11 @@
       ? `<span class="drag-handle" title="Drag up or down to reorder setlist" aria-label="Drag to reorder">⠿</span>`
       : '';
     const removeSetBtnHtml = canEditSetlist
-      ? `<button type="button" class="card-remove-set-btn" data-remove-from-setlist="${escapeHtml(song.id)}" title="Remove from this setlist">✕</button>`
+      ? `<button type="button" class="card-remove-set-btn" data-remove-from-setlist="${escapeHtml(song.id)}" aria-label="Remove from this setlist" title="Remove from this setlist">✕</button>`
       : '';
 
     return `
-      <div class="song-card" data-open-song="${escapeHtml(song.id)}" data-setlist-idx="${idx}" data-setlist-id="${setlistId}">
+      <div class="song-card" data-open-song="${escapeHtml(song.id)}" data-setlist-idx="${idx}" data-setlist-id="${escapeHtml(setlistId)}">
         ${dragHandleHtml}
         <div class="setlist-card-body">
           <div class="song-card-top">
@@ -1168,8 +1199,10 @@
   // STAGE VIEWER & ANDROID SCREEN WAKE LOCK + 60FPS AUTO-SCROLL
   // ============================================================================
 
+  let acquiringWakeLock = false;
   async function acquireWakeLock() {
-    if (!('wakeLock' in navigator)) return;
+    if (!('wakeLock' in navigator) || acquiringWakeLock) return;
+    acquiringWakeLock = true;
     try {
       if (state.wakeLockSentinel) return;
       state.wakeLockSentinel = await navigator.wakeLock.request('screen');
@@ -1180,6 +1213,8 @@
       });
     } catch {
       // Browser denied or battery saver active
+    } finally {
+      acquiringWakeLock = false;
     }
   }
 
@@ -1193,16 +1228,31 @@
     $('badge-wakelock').classList.add('hidden');
   }
 
+  let pendingNotesFlushFn = null;
+  function flushPendingStageNotes() {
+    if (typeof pendingNotesFlushFn === 'function') {
+      const fn = pendingNotesFlushFn;
+      pendingNotesFlushFn = null;
+      fn();
+    }
+  }
+
   function openSongView(songId, setlistCtx = null) {
     const song = state.songById.get(songId) || state.songs.find(s => s.id === songId);
     if (!song) return;
 
+    flushPendingStageNotes();
     if (!state.currentSongId) {
       state.libraryScrollTop = $('view-library').scrollTop || 0;
+      // Release cached detached card DOM nodes when entering stage view on large libraries
+      if (state.songs.length > 500) {
+        for (const s of state.songs) s._libCardEl = undefined;
+      }
     } else if (state.currentSongId !== songId && state.stageRecorder && state.stageRecorder.state !== 'inactive') {
       stopStageRecording(true);
     }
 
+    state.notesPanelPinnedOpen = false;
     stopAutoScroll();
     state.currentSongId = songId;
     state.activeSetlistContext = setlistCtx;
@@ -1226,6 +1276,8 @@
 
   function closeSongView(opts = null) {
     const skipLibraryRender = Boolean(opts && opts.skipLibraryRender);
+    flushPendingStageNotes();
+    state.notesPanelPinnedOpen = false;
     if (state.stageRecorder && state.stageRecorder.state !== 'inactive') {
       stopStageRecording(true);
     }
@@ -1265,7 +1317,7 @@
   function renderStageOwnerPills(song) {
     const { owners } = getSongCollectionOwners(song);
     $('stage-member-pills').innerHTML = owners.slice(0, 4).map(m =>
-      `<span class="owner-name-pill"><span class="owner-dot" style="background:${escapeHtml(m.avatar_color || '#f59e0b')}"></span>${escapeHtml(firstName(m.name))}</span>`
+      `<span class="owner-name-pill"><span class="owner-dot" style="background:${safeHexColor(m.avatar_color)}"></span>${escapeHtml(firstName(m.name))}</span>`
     ).join('') + (owners.length > 4 ? `<span class="owner-name-pill">+${owners.length - 4}</span>` : '');
   }
 
@@ -1313,7 +1365,7 @@
 
     $('label-transpose').textContent = transpose > 0 ? `+${transpose}` : String(transpose);
     $('label-capo').textContent = String(effectiveCapo);
-    $('label-speed').textContent = `${scrollSpeed.toFixed(1)}x`;
+    $('label-speed').textContent = `${Number(scrollSpeed.toFixed(2))}x`;
     $('btn-toggle-flats').classList.toggle('active', Boolean(ms.prefer_flats));
     $('btn-toggle-cols').classList.toggle('active', twoCols);
 
@@ -1368,23 +1420,20 @@
     }
     if (hasNotes) {
       $('personal-notes-panel').classList.remove('hidden');
-    } else if (document.activeElement !== $('personal-notes-input')) {
+    } else if (!state.notesPanelPinnedOpen && document.activeElement !== $('personal-notes-input')) {
       $('personal-notes-panel').classList.add('hidden');
     }
 
     renderStageDiagramsStrip(parsed);
 
-    // Render Song Sheet Blocks with Word-Locked Chord+Lyric Wrapping (never drifts when long lines wrap on phones!)
+    // Render Song Sheet Blocks grouped by Stanza so 2-Column Stage View keeps verses & choruses together!
     const sheet = $('song-sheet');
     sheet.style.setProperty('--song-font-size', `${fontSize}px`);
     $('stage-char-ruler')?.style.setProperty('--song-font-size', `${fontSize}px`);
     sheet.classList.toggle('two-columns', twoCols);
     const maxCols = measureStageMaxCols(twoCols);
 
-    sheet.innerHTML = parsed.blocks.map(block => {
-      if (block.type === 'spacer') {
-        return `<div class="sheet-spacer"></div>`;
-      }
+    const renderBlockHtml = (block) => {
       if (block.type === 'section') {
         return `<div class="sheet-section">${escapeHtml(block.label)}</div>`;
       }
@@ -1417,7 +1466,29 @@
         return `<div class="sheet-pair">${subRows.map(sr => `<div class="sheet-chords">${renderChordSegmentsHtml(sr.chordSegments)}</div>`).join('')}</div>`;
       }
       return `<div class="sheet-lyric">${escapeHtml(block.text)}</div>`;
-    }).join('');
+    };
+
+    const stanzaOut = [];
+    let curStanza = [];
+    const flushStanza = () => {
+      if (curStanza.length > 0) {
+        stanzaOut.push(`<div class="sheet-stanza">${curStanza.join('')}</div>`);
+        curStanza = [];
+      }
+    };
+    for (const block of parsed.blocks) {
+      if (block.type === 'spacer') {
+        flushStanza();
+        stanzaOut.push(`<div class="sheet-spacer"></div>`);
+      } else if (block.type === 'section') {
+        flushStanza();
+        curStanza.push(renderBlockHtml(block));
+      } else {
+        curStanza.push(renderBlockHtml(block));
+      }
+    }
+    flushStanza();
+    sheet.innerHTML = stanzaOut.join('');
 
     // Setlist Gig Runner Bottom Bar
     renderSetlistRunnerBar();
@@ -1597,6 +1668,7 @@
       btn.classList.add('playing');
       btn.classList.remove('tap-paused');
       btn.textContent = '⏸ Pause';
+      btn.closest('.scroll-cluster')?.classList.add('active-scroll');
     }
     const gigScrollBtn = $('btn-gig-scroll');
     if (gigScrollBtn) {
@@ -1645,6 +1717,7 @@
       btn.classList.remove('playing');
       btn.classList.toggle('tap-paused', state.autoScrollTapPaused);
       btn.textContent = label;
+      btn.closest('.scroll-cluster')?.classList.toggle('active-scroll', state.autoScrollTapPaused);
     }
     const gigScrollBtn = $('btn-gig-scroll');
     if (gigScrollBtn) {
@@ -1972,7 +2045,7 @@
       state.libraryDirty = true;
     }
     if ('in_collection' in patch) {
-      rebuildIndexes();
+      rebuildIndexes({ skipSort: true });
       renderSidebar();
     }
 
@@ -1991,7 +2064,7 @@
           $('song-sheet').classList.toggle('two-columns', tc);
         }
         if ('scroll_speed' in patch) {
-          $('label-speed').textContent = `${Number(updated.scroll_speed || 2.5).toFixed(1)}x`;
+          $('label-speed').textContent = `${Number(Number(updated.scroll_speed || 2.5).toFixed(2))}x`;
         }
         if ('personal_notes' in patch) {
           const hasNotes = Boolean(updated.personal_notes && updated.personal_notes.trim());
@@ -2157,15 +2230,72 @@
   // MODALS & EVENT BINDINGS
   // ============================================================================
 
+  let lastModalTriggerEl = null;
+  let songEditorInitialSig = '';
+  let setlistEditorInitialSig = '';
+
+  function computeSongEditorSig() {
+    if (window.SongwriterStudio) window.SongwriterStudio.syncToRawTextarea();
+    return JSON.stringify([
+      $('edit-song-title')?.value || '',
+      $('edit-song-artist')?.value || '',
+      $('edit-song-key')?.value || '',
+      $('edit-song-capo')?.value || '',
+      $('edit-song-tempo')?.value || '',
+      $('edit-song-tags')?.value || '',
+      $('edit-song-content')?.value || ''
+    ]);
+  }
+
+  function computeSetlistEditorSig() {
+    return JSON.stringify([
+      $('edit-setlist-name')?.value || '',
+      $('edit-setlist-shared')?.value || '',
+      $('edit-setlist-date')?.value || '',
+      state.editingSetlistSongIds || []
+    ]);
+  }
+
+  function confirmModalCloseIfDirty(id) {
+    if (id === 'modal-song-editor' && !$('modal-song-editor')?.classList.contains('hidden')) {
+      if (songEditorInitialSig && computeSongEditorSig() !== songEditorInitialSig) {
+        return confirm('Discard unsaved song changes?');
+      }
+    } else if (id === 'modal-setlist' && !$('modal-setlist')?.classList.contains('hidden')) {
+      if (setlistEditorInitialSig && computeSetlistEditorSig() !== setlistEditorInitialSig) {
+        return confirm('Discard unsaved setlist changes?');
+      }
+    }
+    return true;
+  }
+
   function openModal(id) {
-    $(id).classList.remove('hidden');
+    const el = $(id);
+    if (!el) return;
+    lastModalTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    el.classList.remove('hidden');
     if (id !== 'modal-login' && id !== 'modal-setup') {
       ensureBackSentinel();
     }
+    setTimeout(() => {
+      if (el.classList.contains('hidden')) return;
+      const focusTarget = el.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), button:not([disabled])');
+      if (focusTarget && !el.contains(document.activeElement)) {
+        try { focusTarget.focus(); } catch {}
+      }
+    }, 30);
   }
 
-  function closeModal(id) {
-    $(id).classList.add('hidden');
+  function closeModal(id, opts = null) {
+    const force = Boolean(opts && opts.force);
+    if (!force && !confirmModalCloseIfDirty(id)) {
+      return false;
+    }
+    const el = $(id);
+    if (!el) return true;
+    el.classList.add('hidden');
+    if (id === 'modal-song-editor') songEditorInitialSig = '';
+    if (id === 'modal-setlist') setlistEditorInitialSig = '';
     if (id === 'modal-ug-import') {
       peekClientCache.clear();
       hideChordPopover();
@@ -2176,6 +2306,11 @@
         $('ug-search-list-wrap')?.classList.remove('hidden');
       }
     }
+    if (lastModalTriggerEl && document.contains(lastModalTriggerEl)) {
+      try { lastModalTriggerEl.focus(); } catch {}
+      lastModalTriggerEl = null;
+    }
+    return true;
   }
 
   function openSongEditor(songId = null) {
@@ -2204,6 +2339,7 @@
       window.SongwriterStudio.setEditorTab('visual');
       window.SongwriterStudio.loadIntoStudio(song ? song.content : '', song ? (song.original_key || 'G') : 'G');
     }
+    songEditorInitialSig = computeSongEditorSig();
     openModal('modal-song-editor');
   }
 
@@ -2249,7 +2385,7 @@
       const uname = m.username || firstName(m.name).toLowerCase();
       return `
         <button type="button" class="member-pick-card ${selected ? 'selected' : ''}" data-login-pick="${escapeHtml(m.id)}">
-          <span class="avatar-sm" style="width:34px;height:34px;font-size:13px;background:${escapeHtml(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
+          <span class="avatar-sm" style="width:34px;height:34px;font-size:13px;background:${safeHexColor(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
           <div class="member-pick-info">
             <div class="member-pick-name">
               ${escapeHtml(m.name)}
@@ -2268,6 +2404,11 @@
       $('login-password-prompt').textContent = target.has_password
         ? 'Password'
         : `First Sign-In — Choose a Password for ${target.name} (3+ chars)`;
+      if ($('btn-login-submit')) {
+        $('btn-login-submit').textContent = `Sign In as ${firstName(target.name)}`;
+      }
+    } else if ($('btn-login-submit')) {
+      $('btn-login-submit').textContent = 'Sign In & Remember Me';
     }
   }
 
@@ -2282,7 +2423,7 @@
     const me = getActiveMember();
     const av = $('account-banner-avatar');
     av.textContent = initials(me.name);
-    av.style.background = me.avatar_color || '#f59e0b';
+    av.style.background = safeHexColor(me.avatar_color);
     $('account-banner-title').textContent = me.name;
     $('account-admin-badge').classList.toggle('hidden', !me.is_admin);
     $('account-banner-role').textContent = `${me.role || 'Band Member'} • Remembered on this device`;
@@ -2311,13 +2452,13 @@
 
     const listEl = $('admin-users-list');
     listEl.innerHTML = state.members.map(m => {
-      const count = state.songs.filter(s => getMemberSong(m.id, s.id).in_collection).length;
+      const count = state.collectionCountByMemberId.get(m.id) || 0;
       const isSelf = m.id === me.id;
       const uname = m.username || firstName(m.name).toLowerCase();
       return `
         <div class="user-crud-row">
           <div class="user-crud-row-left">
-            <span class="avatar-sm" style="width:34px;height:34px;font-size:13px;background:${escapeHtml(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
+            <span class="avatar-sm" style="width:34px;height:34px;font-size:13px;background:${safeHexColor(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
             <div>
               <div class="member-pick-name">
                 ${escapeHtml(m.name)}
@@ -2380,7 +2521,7 @@
         <label class="user-crud-row" style="cursor:${locked ? 'default' : 'pointer'}">
           <div class="user-crud-row-left">
             <input type="checkbox" name="share_member" value="${escapeHtml(m.id)}" ${hasIt ? 'checked' : ''} ${m.is_ghost ? 'data-is-ghost="1"' : ''} ${locked ? 'disabled data-locked="1"' : ''} />
-            <span class="avatar-sm" style="width:28px;height:28px;font-size:11px;background:${escapeHtml(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
+            <span class="avatar-sm" style="width:28px;height:28px;font-size:11px;background:${safeHexColor(m.avatar_color)}">${escapeHtml(initials(m.name))}</span>
             <div>
               <div class="member-pick-name">${escapeHtml(m.name)} ${isSelf ? '(You)' : ''} ${m.is_ghost ? '<span class="ghost-pill" style="margin-left:4px">GHOST</span>' : ''}</div>
               <div class="member-pick-role">${locked ? 'Already in list' : escapeHtml(m.role)}</div>
@@ -2535,12 +2676,13 @@
 <body>
   <div class="toolbar no-print">
     <div class="t-group">
-      <strong style="margin-right:6px">Print Format:</strong>
-      <button type="button" id="btn-mode-floor" class="btn active" onclick="setMode('floor')">📋 1-Page Stage Floor Sheet</button>
-      <button type="button" id="btn-mode-packet" class="btn" onclick="setMode('packet')">📖 Full Chords &amp; Lyrics Packet (${songs.length} songs)</button>
+      <button type="button" id="btn-close-print" class="btn">← Close</button>
+      <strong style="margin-left:4px;margin-right:6px">Print Format:</strong>
+      <button type="button" id="btn-mode-floor" class="btn active">📋 1-Page Stage Floor Sheet</button>
+      <button type="button" id="btn-mode-packet" class="btn">📖 Full Chords &amp; Lyrics Packet (${songs.length} songs)</button>
     </div>
     <div class="t-group">
-      <button type="button" class="btn primary" onclick="window.print()">🖨 Print / Save as PDF</button>
+      <button type="button" id="btn-print-now" class="btn primary">🖨 Print / Save as PDF</button>
     </div>
   </div>
 
@@ -2563,15 +2705,6 @@
       ${packetPagesHtml}
     </div>
   </div>
-
-  <script>
-    function setMode(m) {
-      document.getElementById('view-floor').classList.toggle('hidden', m !== 'floor');
-      document.getElementById('view-packet').classList.toggle('hidden', m !== 'packet');
-      document.getElementById('btn-mode-floor').classList.toggle('active', m === 'floor');
-      document.getElementById('btn-mode-packet').classList.toggle('active', m === 'packet');
-    }
-  </script>
 </body>
 </html>`;
 
@@ -2583,6 +2716,17 @@
     win.document.open();
     win.document.write(htmlDoc);
     win.document.close();
+
+    const setPrintMode = (m) => {
+      win.document.getElementById('view-floor')?.classList.toggle('hidden', m !== 'floor');
+      win.document.getElementById('view-packet')?.classList.toggle('hidden', m !== 'packet');
+      win.document.getElementById('btn-mode-floor')?.classList.toggle('active', m === 'floor');
+      win.document.getElementById('btn-mode-packet')?.classList.toggle('active', m === 'packet');
+    };
+    win.document.getElementById('btn-mode-floor')?.addEventListener('click', () => setPrintMode('floor'));
+    win.document.getElementById('btn-mode-packet')?.addEventListener('click', () => setPrintMode('packet'));
+    win.document.getElementById('btn-print-now')?.addEventListener('click', () => win.print());
+    win.document.getElementById('btn-close-print')?.addEventListener('click', () => win.close());
   }
 
   // Reusable Touch + Mouse Pointer Drag-and-Drop Vertical Sorter
@@ -2855,7 +2999,9 @@
     $('btn-modal-dup-setlist')?.classList.toggle('hidden', !sl);
 
     state.editingSetlistSongIds = sl ? [...(sl.song_ids || [])] : [];
+    state.setlistAvailLimit = 80;
     renderSetlistBuilder();
+    setlistEditorInitialSig = computeSetlistEditorSig();
     openModal('modal-setlist');
   }
 
@@ -2926,9 +3072,13 @@
       return owners.length > 2 ? `${names} +${owners.length - 2}` : names;
     };
 
+    const limit = state.setlistAvailLimit || 80;
+    const visibleAvail = avail.slice(0, limit);
+    const hasMoreAvail = avail.length > limit;
+
     $('setlist-available-songs').innerHTML = avail.length === 0
       ? `<div style="padding:16px;text-align:center;color:var(--text-dim);font-size:12.5px">No matching songs in ${state.setlistBuilderScope === 'mine' ? 'My Songs — switch to All Band' : 'catalog'}</div>`
-      : avail.map(s => {
+      : visibleAvail.map(s => {
           const own = ownerSummary(s);
           const alreadyIn = chosenSet.has(s.id);
           return `
@@ -2943,7 +3093,9 @@
                 : `<button type="button" class="cluster-btn" data-add-to-setlist="${escapeHtml(s.id)}">+ Add</button>`}
             </div>
           `;
-        }).join('');
+        }).join('') + (hasMoreAvail
+          ? `<div style="padding:10px;text-align:center"><button type="button" class="pill-btn" data-more-avail="1">Show More (${avail.length - limit} remaining)</button></div>`
+          : '');
 
     const chosenSongs = state.editingSetlistSongIds
       .map(id => state.songById.get(id))
@@ -3029,6 +3181,32 @@
         if (lower.endsWith('.html') || lower.endsWith('.htm')) {
           extracted.push(...window.ChordEngine.parseUGHtml(text));
         } else if (lower.endsWith('.json')) {
+          let parsedBackup = null;
+          try { parsedBackup = JSON.parse(text); } catch {}
+          if (
+            parsedBackup &&
+            typeof parsedBackup === 'object' &&
+            !Array.isArray(parsedBackup) &&
+            Array.isArray(parsedBackup.songs) &&
+            (typeof parsedBackup.app === 'string' || Array.isArray(parsedBackup.setlists) || Array.isArray(parsedBackup.memberSongs))
+          ) {
+            statusEl.textContent = `Restoring full Songbook backup “${file.name}” (songs, riff tabs, setlists & personal keys/notes)...`;
+            const dupMode = $('import-dup-mode')?.value || 'collection';
+            const res = await authFetch('/api/backup/restore', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...parsedBackup, duplicate_mode: dupMode })
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || `Restore failed (HTTP ${res.status})`);
+            await window.OfflineDB.applyServerSnapshot(data, true);
+            const local = await window.OfflineDB.loadLocalState();
+            hydrateState(local);
+            const songTotal = (data.created || 0) + (data.updated || 0) + (data.linked || 0);
+            statusEl.textContent = `Restored Songbook backup: ${songTotal} song(s) (${data.created || 0} new, ${data.updated || 0} updated, ${data.linked || 0} linked), ${data.setlistsRestored || 0} setlist(s), and ${data.memberPrefsRestored || 0} personal key/note record(s)!`;
+            showToast(`Restored backup (${songTotal} songs, ${data.setlistsRestored || 0} setlists)`);
+            continue;
+          }
           extracted.push(...window.ChordEngine.parseImportedJson(text));
         } else {
           // Plain text / ChordPro .txt / .cho / .pro file
@@ -3054,7 +3232,9 @@
     }
 
     if (extracted.length === 0) {
-      statusEl.textContent = errors.join(' | ') || 'No valid songs found in selected file(s).';
+      if (!statusEl.textContent.startsWith('Restored Songbook backup:')) {
+        statusEl.textContent = errors.join(' | ') || 'No valid songs found in selected file(s).';
+      }
       return;
     }
 
@@ -3215,13 +3395,20 @@
     $('sidebar-backdrop').addEventListener('click', closeMobileSidebar);
 
     // Brand -> return to library (or if tapping update-ready version pill, sync & update immediately!)
-    $('brand-home').addEventListener('click', (e) => {
+    const handleBrandHomeActivate = (e) => {
       if (e.target.id === 'app-version-badge' && e.target.classList.contains('update-ready')) {
         e.stopPropagation();
         manualFullSync();
         return;
       }
       if (state.currentSongId) closeSongView();
+    };
+    $('brand-home').addEventListener('click', handleBrandHomeActivate);
+    $('brand-home').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        handleBrandHomeActivate(e);
+      }
     });
 
     // Manual sync tap (topbar, update banner & sidebar drawer)
@@ -3339,25 +3526,32 @@
       }
     }, { passive: true });
 
-    // Export JSON Backup
+    // Export Complete Lossless JSON Backup (songs, setlists, members & per-member keys/capos/notes)
     $('btn-export-backup').addEventListener('click', () => {
       const slug = (BRAND.appSlug || 'open-songbook').replace(/[^a-z0-9-]+/gi, '-').toLowerCase();
       const payload = {
         app: slug,
+        version: CLIENT_APP_VERSION,
         bandName: state.bandName,
         exportedAt: new Date().toISOString(),
         exportedBy: state.activeMemberId,
         members: state.members,
         songs: state.songs,
-        setlists: state.setlists
+        setlists: state.setlists,
+        memberSongs: Array.from(state.memberSongsMap.values())
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
       const a = Object.assign(document.createElement('a'), {
-        href: URL.createObjectURL(blob),
+        style: 'display:none',
+        href: url,
         download: `${slug}-backup-${new Date().toISOString().slice(0, 10)}.json`
       });
+      document.body.appendChild(a);
       a.click();
-      showToast('Downloaded offline JSON backup');
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+      showToast('Downloaded full offline JSON backup');
     });
 
     // Clear starter samples (Admin only)
@@ -3373,8 +3567,9 @@
       }
     });
 
-    // Search, Sort & A–Z Quick-Jump Strip (coalesced with rAF for 60fps typing on older tablets)
+    // Search, Sort & A–Z Quick-Jump Strip (instant rAF for Title/Artist; 120ms debounce when full-lyric search is active)
     let searchRaf = null;
+    let searchDebounceTimer = null;
     $('search-input').addEventListener('input', (e) => {
       state.searchQuery = e.target.value;
       if (state.searchQuery.trim() && state.letterFilter) {
@@ -3382,10 +3577,15 @@
       }
       $('btn-clear-search').classList.toggle('hidden', !state.searchQuery);
       if (searchRaf) cancelAnimationFrame(searchRaf);
-      searchRaf = requestAnimationFrame(() => {
-        searchRaf = null;
-        renderLibrary();
-      });
+      clearTimeout(searchDebounceTimer);
+      if (state.searchIncludeLyrics && state.searchQuery.trim().length > 0) {
+        searchDebounceTimer = setTimeout(() => renderLibrary(), 120);
+      } else {
+        searchRaf = requestAnimationFrame(() => {
+          searchRaf = null;
+          renderLibrary();
+        });
+      }
     });
     $('btn-clear-search').addEventListener('click', () => {
       state.searchQuery = '';
@@ -3623,16 +3823,30 @@
     });
     $('btn-stage-rec')?.addEventListener('click', () => toggleStageRecording());
     $('btn-gig-rec')?.addEventListener('click', () => toggleStageRecording());
+    // Release focus from stage toolbar buttons after touch/mouse clicks so Bluetooth foot pedals (Space/Enter) never re-click the last tapped button!
+    for (const barId of ['stage-toolbar', 'gig-floating-bar', 'setlist-runner-bar']) {
+      $(barId)?.addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (btn && e.detail > 0) {
+          try { btn.blur(); } catch {}
+        }
+      });
+    }
+
     $('btn-speed-down').addEventListener('click', () => {
       if (!state.currentSongId) return;
       const cur = getMemberSong(state.activeMemberId, state.currentSongId);
-      const next = Math.max(0.5, Math.round(((cur.scroll_speed || 2.5) - 0.5) * 10) / 10);
+      const curSpd = Number(cur.scroll_speed || 2.5);
+      const step = curSpd <= 3.0 ? 0.25 : 0.5;
+      const next = Math.max(0.5, Math.round((curSpd - step) * 100) / 100);
       saveMemberSongPatch(state.currentSongId, { scroll_speed: next });
     });
     $('btn-speed-up').addEventListener('click', () => {
       if (!state.currentSongId) return;
       const cur = getMemberSong(state.activeMemberId, state.currentSongId);
-      const next = Math.min(10, Math.round(((cur.scroll_speed || 2.5) + 0.5) * 10) / 10);
+      const curSpd = Number(cur.scroll_speed || 2.5);
+      const step = curSpd < 3.0 ? 0.25 : 0.5;
+      const next = Math.min(10, Math.round((curSpd + step) * 100) / 100);
       saveMemberSongPatch(state.currentSongId, { scroll_speed: next });
     });
 
@@ -3699,19 +3913,28 @@
       if (state.currentSongId) openSongEditor(state.currentSongId);
     });
 
-    // Personal Stage Notes
+    // Personal Stage Notes (with immediate flush on blur / song close so quick navigation never drops notes)
     $('btn-toggle-notes').addEventListener('click', () => {
-      $('personal-notes-panel').classList.toggle('hidden');
+      const hidden = $('personal-notes-panel').classList.toggle('hidden');
+      state.notesPanelPinnedOpen = !hidden;
+      if (!hidden) $('personal-notes-input')?.focus();
     });
     let notesDebounce = null;
     $('personal-notes-input').addEventListener('input', (e) => {
       const val = e.target.value;
       const sid = state.currentSongId;
       clearTimeout(notesDebounce);
+      pendingNotesFlushFn = () => {
+        clearTimeout(notesDebounce);
+        if (sid) saveMemberSongPatch(sid, { personal_notes: val });
+      };
       notesDebounce = setTimeout(() => {
+        pendingNotesFlushFn = null;
         if (sid) saveMemberSongPatch(sid, { personal_notes: val });
       }, 450);
     });
+    $('personal-notes-input').addEventListener('blur', () => flushPendingStageNotes());
+    window.addEventListener('pagehide', () => flushPendingStageNotes());
 
     // Cycle chord diagram voicing in strip
     $('chord-diagrams-strip').addEventListener('click', (e) => {
@@ -3755,7 +3978,20 @@
         return;
       }
 
-      // 2. Armed from a previous sheet tap-pause: clean tap (not a manual scroll drag) resumes auto-scroll!
+      // 2. Tap inline chord (works both while idle AND while tap-paused so you can inspect a chord mid-song!)
+      const chordEl = e.target.closest('[data-popup-chord]');
+      if (chordEl) {
+        showChordPopover(chordEl.getAttribute('data-popup-chord'));
+        return;
+      }
+
+      // Dismiss open chord popover if tapping blank sheet background
+      if (state.popoverChord) {
+        hideChordPopover();
+        return;
+      }
+
+      // 3. Armed from a previous sheet tap-pause: clean tap on lyrics/blank space resumes auto-scroll!
       if (state.autoScrollTapPaused) {
         const scrollDelta = ptr ? Math.abs($('song-scroll-container').scrollTop - ptr.scrollTop) : 0;
         if (!ptr || (dist <= 16 && elapsed <= 550 && scrollDelta <= 6)) {
@@ -3764,12 +4000,7 @@
         return;
       }
 
-      // 3. Normal idle stage mode: tap inline chord -> open voicing diagram; in Full Screen -> wake/dim floating bar
-      const chordEl = e.target.closest('[data-popup-chord]');
-      if (chordEl) {
-        showChordPopover(chordEl.getAttribute('data-popup-chord'));
-        return;
-      }
+      // 4. Normal idle Full Screen mode -> wake/dim floating bar
       if (state.gigMode) {
         const bar = $('gig-floating-bar');
         if (bar.classList.contains('dimmed')) scheduleGigBarDim();
@@ -3877,7 +4108,7 @@
         tags,
         content: contentVal
       });
-      closeModal('modal-song-editor');
+      closeModal('modal-song-editor', { force: true });
       openSongView(savedId);
     });
 
@@ -3914,7 +4145,7 @@
         tags,
         content: contentVal
       });
-      closeModal('modal-song-editor');
+      closeModal('modal-song-editor', { force: true });
       openSongView(savedId);
     });
 
@@ -3922,7 +4153,7 @@
       const id = $('edit-song-id').value;
       if (!id) return;
       if (!confirm('Delete this song from the band catalog?')) return;
-      closeModal('modal-song-editor');
+      closeModal('modal-song-editor', { force: true });
       await deleteSong(id);
     });
 
@@ -4033,7 +4264,11 @@
         return;
       }
 
-      resultsEl.innerHTML = displayList.map(r => {
+      const ugLimit = state.ugResultsRenderLimit || 100;
+      const visibleResults = displayList.slice(0, ugLimit);
+      const hasMoreUg = displayList.length > ugLimit;
+
+      resultsEl.innerHTML = visibleResults.map(r => {
         const isChordie = r.source === 'chordie';
         const srcBadge = isChordie
           ? `<span class="source-badge chordie" title="Chordie.com${r.host_label && r.host_label !== 'Chordie.com' ? ' • ' + escapeHtml(r.host_label) : ''}">CHORDIE</span>`
@@ -4084,7 +4319,13 @@
             <div class="ug-result-actions">${peekBtn}${actionBtn}</div>
           </div>
         `;
-      }).join('');
+      }).join('') + (hasMoreUg
+        ? `<div style="padding:10px;text-align:center"><button type="button" class="pill-btn" id="btn-ug-show-more">Show More Results (${displayList.length - ugLimit} remaining)</button></div>`
+        : '');
+      $('btn-ug-show-more')?.addEventListener('click', () => {
+        state.ugResultsRenderLimit = ugLimit + 100;
+        renderUgSearchResults();
+      });
     }
 
     $('catalog-source-pills')?.addEventListener('click', (e) => {
@@ -4105,9 +4346,15 @@
       }
     });
 
+    let ugFilterRaf = null;
     $('ug-results-filter')?.addEventListener('input', (e) => {
       state.ugSubFilter = e.target.value;
-      renderUgSearchResults();
+      state.ugResultsRenderLimit = 100;
+      if (ugFilterRaf) cancelAnimationFrame(ugFilterRaf);
+      ugFilterRaf = requestAnimationFrame(() => {
+        ugFilterRaf = null;
+        renderUgSearchResults();
+      });
     });
 
     $('btn-ug-sort')?.addEventListener('click', () => {
@@ -4767,8 +5014,7 @@
 
       const tryEmergencyOfflineUnlock = async () => {
         const verifier = state.emergencyVerifier || loadCachedEmergencyVerifier();
-        if (!verifier || !verifier.salt || !verifier.hash) return false;
-        if (sha256Hex(`${verifier.salt}:${password}`) !== verifier.hash) return false;
+        if (!verifyEmergencyPassword(password, verifier)) return false;
         const lower = username.toLowerCase();
         const matched = state.members.find(m =>
           (m.username || '').toLowerCase() === lower ||
@@ -4846,11 +5092,13 @@
         try { await authFetch('/api/auth/logout', { method: 'POST' }); } catch {}
       }
       clearLocalAuth();
+      try { await window.OfflineDB.clearAllLocalData(); } catch {}
+      state.songs = [];
+      state.setlists = [];
+      state.memberSongsMap.clear();
       state.filterMode = 'mine';
-      closeModal('modal-members');
-      if (navigator.onLine) {
-        try { await triggerSync(true); } catch {}
-      }
+      closeModal('modal-members', { force: true });
+      await checkAuthSession();
       renderActiveMemberChip();
       openLoginModal();
       showToast('Signed out');
@@ -4991,6 +5239,12 @@
       renderSetlistBuilder();
     });
     $('setlist-available-songs').addEventListener('click', (e) => {
+      const moreBtn = e.target.closest('[data-more-avail]');
+      if (moreBtn) {
+        state.setlistAvailLimit = (state.setlistAvailLimit || 80) + 80;
+        renderSetlistBuilder();
+        return;
+      }
       const btn = e.target.closest('[data-add-to-setlist]');
       if (!btn) return;
       const sid = btn.getAttribute('data-add-to-setlist');
@@ -5057,7 +5311,7 @@
       state.filterMode = `setlist:${id}`;
       renderSidebar();
       renderLibrary();
-      closeModal('modal-setlist');
+      closeModal('modal-setlist', { force: true });
       showToast('Setlist saved');
     });
 
@@ -5078,7 +5332,7 @@
         await window.OfflineDB.queueOutbox({ type: 'delete_setlist', id });
       }
       state.filterMode = 'mine';
-      closeModal('modal-setlist');
+      closeModal('modal-setlist', { force: true });
       if (deletedOnServer) {
         await triggerSync();
         showToast('Setlist deleted');
@@ -5111,12 +5365,20 @@
         }
         return;
       }
-      const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+      const activeEl = document.activeElement;
+      const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl?.tagName);
       const anyModalOpen = document.querySelector('.modal-overlay:not(.hidden)');
       if (inField || anyModalOpen || !state.currentSongId) return;
 
-      // Mode 4 (Space / Enter): Toggle hands-free continuous Auto-Scroll
+      // Mode 4 (Space / Enter): Toggle hands-free Auto-Scroll unless keyboard user Tab-focused a control (:focus-visible)
       if (e.code === 'Space' || e.key === 'Enter') {
+        if (activeEl && activeEl !== document.body && typeof activeEl.matches === 'function') {
+          try {
+            if (activeEl.matches('button:focus-visible, a:focus-visible, summary:focus-visible, [role="button"]:focus-visible')) {
+              return;
+            }
+          } catch {}
+        }
         e.preventDefault();
         if (state.autoScrollActive) stopAutoScroll(false);
         else startAutoScroll(false);
@@ -5178,7 +5440,8 @@
         .filter(m => m.id !== 'modal-login' && m.id !== 'modal-setup');
       if (openModals.length > 0) {
         hideChordPopover();
-        closeModal(openModals[openModals.length - 1].id);
+        const topId = openModals[openModals.length - 1].id;
+        closeModal(topId);
       } else if (state.gigMode) {
         exitGigMode();
       } else if (state.currentSongId) {
@@ -5190,7 +5453,11 @@
     });
 
     let resizeWrapRaf = null;
+    let lastStageWrapWidth = window.innerWidth || 0;
     window.addEventListener('resize', () => {
+      const curW = window.innerWidth || 0;
+      if (Math.abs(curW - lastStageWrapWidth) < 2) return;
+      lastStageWrapWidth = curW;
       if (!state.currentSongId) return;
       if (resizeWrapRaf) cancelAnimationFrame(resizeWrapRaf);
       resizeWrapRaf = requestAnimationFrame(() => {
@@ -5236,7 +5503,10 @@
     }
     try {
       const res = await authFetch('/api/auth/me');
-      if (!res.ok) return;
+      if (!res.ok) {
+        if (!state.authMember) openLoginModal();
+        return;
+      }
       const data = await res.json();
       // Guard against hotel/venue captive-portal HTML/JSON responses that aren't from Songbook
       if (!data || !Array.isArray(data.members) || typeof data.authenticated !== 'boolean') {
