@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.24.1';
+  const CLIENT_APP_VERSION = '1.24.2';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -247,6 +247,7 @@
     state.activeMemberId = member.id;
     localStorage.setItem(sKey('auth_member'), JSON.stringify(member));
     localStorage.setItem(sKey('active_member'), member.id);
+    syncStageRecorderButtons();
   }
 
   function clearLocalAuth() {
@@ -430,6 +431,7 @@
     }
 
     renderActiveMemberChip();
+    syncStageRecorderButtons();
     renderSidebar();
     if (state.currentSongId) {
       const stillExists = state.songById.has(state.currentSongId);
@@ -1741,17 +1743,11 @@
   }
 
   // ==========================================================================
-  // ADMIN-ONLY ANDROID 1-TAP MONO STAGE RECORDER (0 DB / 0 Server Footprint)
+  // ADMIN-ONLY 1-TAP MONO STAGE RECORDER (All Devices • 0 DB / 0 Server Footprint)
   // ==========================================================================
-  function isAndroidStageDevice() {
-    const ua = navigator.userAgent || '';
-    return /\bAndroid\b/i.test(ua) && !/\b(iPad|iPhone|iPod)\b/i.test(ua);
-  }
-
   function canUseStageRecorder() {
     return Boolean(
       isAdmin() &&
-      isAndroidStageDevice() &&
       typeof window.MediaRecorder !== 'undefined' &&
       navigator.mediaDevices &&
       typeof navigator.mediaDevices.getUserMedia === 'function'
@@ -1845,9 +1841,18 @@
         autoGainControl: false
       };
 
-      let stream = await navigator.mediaDevices.getUserMedia({ audio: rawMusicAudio });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: rawMusicAudio });
+      } catch (constraintErr) {
+        if (constraintErr && (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'TypeError')) {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw constraintErr;
+        }
+      }
 
-      // Prefer an external USB or Wired TRRS/Aux input if connected; otherwise stay on Tablet Mic
+      // Prefer an external USB or Wired TRRS/Aux input if connected; otherwise stay on Built-in Mic
       if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
@@ -1867,7 +1872,7 @@
               for (const t of stream.getTracks()) { try { t.stop(); } catch {} }
               stream = extStream;
             } catch {
-              // Keep active internal tablet mic stream on any constraint error
+              // Keep active built-in mic stream on any constraint error
             }
           }
         } catch {}
@@ -1877,9 +1882,15 @@
       const trackLabel = String(activeTrack?.label || '');
       const sourceName = /\b(usb|interface)\b/i.test(trackLabel)
         ? 'USB Audio'
-        : (/\b(wired|headset|external|line|aux)\b/i.test(trackLabel) ? 'Wired Aux / Headset' : 'Tablet Mic');
+        : (/\b(wired|headset|external|line|aux)\b/i.test(trackLabel) ? 'Wired Aux / Headset' : 'Built-in Mic');
 
-      const candidates = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'];
+      const candidates = [
+        'audio/webm;codecs=opus',
+        'audio/ogg;codecs=opus',
+        'audio/webm',
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4'
+      ];
       const mimeType = (typeof MediaRecorder.isTypeSupported === 'function'
         ? candidates.find(t => MediaRecorder.isTypeSupported(t))
         : '') || '';
@@ -1889,7 +1900,7 @@
 
       const song = state.songById.get(state.currentSongId) || state.songs.find(s => s.id === state.currentSongId);
       state.stageRecSongTitle = song?.title || 'Stage-Song';
-      state.stageRecMime = mimeType || 'audio/webm';
+      state.stageRecMime = mimeType || '';
       state.stageRecChunks = [];
       state.stageRecDiscard = false;
       state.stageRecStream = stream;
