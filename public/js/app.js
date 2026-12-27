@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.24.2';
+  const CLIENT_APP_VERSION = '1.24.3';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -2557,22 +2557,66 @@
       return;
     }
 
-    const me = getActiveMember();
+    const otherBandmates = state.members.filter(m => m.id !== state.activeMemberId && !m.is_ghost);
     const rowsData = songs.map((song, idx) => {
       const ms = getMemberSong(state.activeMemberId, song.id);
       const transpose = Number(ms.transpose || 0);
-      const capo = ms.capo_override !== null && ms.capo_override !== undefined
+      const hasMyExplicitCapo = ms.capo_override !== null && ms.capo_override !== undefined;
+      const capo = hasMyExplicitCapo
         ? Number(ms.capo_override)
         : Number(song.capo || 0);
       const preferFlats = window.ChordEngine.shouldPreferFlats(song.original_key, transpose, ms.prefer_flats);
-      const playedKey = song.original_key
-        ? window.ChordEngine.transposeChord(song.original_key, transpose, preferFlats)
-        : '';
       const parsed = window.ChordEngine.parseSongContent(song.content, {
         transpose,
         preferFlats,
         originalKey: song.original_key
       });
+
+      const baseKey = song.original_key || parsed.uniqueChords[0] || '';
+      const meCustomizedOrHolds = Boolean(ms.in_collection || transpose !== 0 || hasMyExplicitCapo);
+      let concertKey = baseKey
+        ? window.ChordEngine.computeConcertKey(baseKey, transpose, capo, ms.prefer_flats)
+        : '';
+
+      // If printing user doesn't hold or customize this song, check if the bandmate(s) who hold it play it in a shared transposed/capo concert key
+      if (!meCustomizedOrHolds && baseKey) {
+        const holders = getMembersWithSong(song.id).filter(m => !m.is_ghost);
+        if (holders.length > 0) {
+          const holderConcertKeys = new Set(holders.map(h => {
+            const hMs = getMemberSong(h.id, song.id);
+            const hTr = Number(hMs.transpose || 0);
+            const hCapo = (hMs.capo_override !== null && hMs.capo_override !== undefined)
+              ? Number(hMs.capo_override)
+              : Number(song.capo || 0);
+            return window.ChordEngine.computeConcertKey(baseKey, hTr, hCapo, hMs.prefer_flats);
+          }).filter(Boolean));
+          if (holderConcertKeys.size === 1) {
+            concertKey = [...holderConcertKeys][0];
+          }
+        }
+      }
+
+      // Note any other non-ghost bandmates who use a capo (or explicit No Capo override) on this song
+      const otherCapoEntries = [];
+      for (const m of otherBandmates) {
+        const bMs = state.memberSongsMap.get(`${m.id}::${song.id}`);
+        if (!bMs) continue;
+        const bHasExplicitCapo = bMs.capo_override !== null && bMs.capo_override !== undefined;
+        const bCapo = bHasExplicitCapo ? Number(bMs.capo_override) : Number(song.capo || 0);
+        const bTr = Number(bMs.transpose || 0);
+        const bShapesKey = baseKey
+          ? window.ChordEngine.transposeChord(baseKey, bTr, window.ChordEngine.shouldPreferFlats(baseKey, bTr, bMs.prefer_flats))
+          : '';
+        if (bCapo > 0 && (bMs.in_collection || bHasExplicitCapo)) {
+          otherCapoEntries.push(`${firstName(m.name)}: Capo ${bCapo}${bShapesKey ? ` (${bShapesKey} shapes)` : ''}`);
+        } else if (bHasExplicitCapo && bCapo === 0 && Number(song.capo || 0) > 0 && bMs.in_collection) {
+          otherCapoEntries.push(`${firstName(m.name)}: No Capo${bShapesKey ? ` (${bShapesKey})` : ''}`);
+        }
+      }
+
+      const fingerings = window.ChordEngine.extractStoredFingerings
+        ? window.ChordEngine.extractStoredFingerings(song.content)
+        : [];
 
       const sheetHtml = parsed.blocks.map(b => {
         if (b.type === 'spacer') return '<div class="p-spacer"></div>';
@@ -2591,8 +2635,9 @@
         num: idx + 1,
         title: song.title,
         artist: song.artist || '',
-        playedKey,
-        capo,
+        concertKey,
+        fingerings,
+        otherCaposText: otherCapoEntries.join(' • '),
         tempo: song.tempo || 0,
         notes: ms.personal_notes || '',
         sheetHtml
@@ -2600,18 +2645,23 @@
     });
 
     const floorRowsHtml = rowsData.map(r => {
-      const keyParts = [];
-      if (r.playedKey) keyParts.push(`Key: ${escapeHtml(r.playedKey)}`);
-      if (r.capo > 0) keyParts.push(`Capo ${r.capo}`);
+      const fingHtml = r.fingerings.length > 0
+        ? `<div class="t-fing"><span class="t-fing-label">Fingerings:</span> ${r.fingerings.map(f => `<span class="f-chip">${escapeHtml(f.text)}</span>`).join(' ')}</div>`
+        : '';
+      const otherCapoHtml = r.otherCaposText
+        ? `<div class="t-capo">${escapeHtml(r.otherCaposText)}</div>`
+        : '';
       return `
         <tr>
           <td class="c-num">${r.num}.</td>
           <td class="c-title">
             <div class="t-main">${escapeHtml(r.title)}</div>
             ${r.artist ? `<div class="t-sub">${escapeHtml(r.artist)}</div>` : ''}
+            ${fingHtml}
+            ${otherCapoHtml}
             ${r.notes ? `<div class="t-note">★ ${escapeHtml(r.notes)}</div>` : ''}
           </td>
-          <td class="c-key">${keyParts.join(' • ') || '—'}</td>
+          <td class="c-key">${r.concertKey ? `Key: ${escapeHtml(r.concertKey)}` : '—'}</td>
         </tr>
       `;
     }).join('');
@@ -2624,11 +2674,12 @@
             ${r.artist ? `<div class="packet-artist">${escapeHtml(r.artist)}</div>` : ''}
           </div>
           <div class="packet-badges">
-            ${r.playedKey ? `<span class="p-badge">Key: ${escapeHtml(r.playedKey)}</span>` : ''}
-            ${r.capo > 0 ? `<span class="p-badge">Capo ${r.capo}</span>` : ''}
+            ${r.concertKey ? `<span class="p-badge">Key: ${escapeHtml(r.concertKey)}</span>` : ''}
             ${r.tempo > 0 ? `<span class="p-badge">${r.tempo} BPM</span>` : ''}
           </div>
         </div>
+        ${r.fingerings.length > 0 ? `<div class="packet-notes">Fingerings: ${escapeHtml(r.fingerings.map(f => f.text).join(' • '))}</div>` : ''}
+        ${r.otherCaposText ? `<div class="packet-notes">${escapeHtml(r.otherCaposText)}</div>` : ''}
         ${r.notes ? `<div class="packet-notes">Notes: ${escapeHtml(r.notes)}</div>` : ''}
         <div class="packet-sheet">${r.sheetHtml}</div>
       </section>
@@ -2659,6 +2710,10 @@
     .c-num { width: 46px; font-size: 22px; font-weight: 900; color: #334155; }
     .t-main { font-size: 23px; font-weight: 800; line-height: 1.2; }
     .t-sub { font-size: 13.5px; color: #475569; font-weight: 600; margin-top: 2px; }
+    .t-fing { font-size: 12.5px; color: #0f172a; font-weight: 700; margin-top: 5px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .t-fing-label { color: #475569; font-weight: 800; text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
+    .f-chip { font-family: "JetBrains Mono", Consolas, Menlo, monospace; font-size: 12.5px; font-weight: 700; padding: 1px 6px; border: 1px solid #94a3b8; border-radius: 4px; background: #f8fafc; color: #0f172a; }
+    .t-capo { font-size: 13px; color: #1e3a8a; font-weight: 700; margin-top: 4px; }
     .t-note { font-size: 13px; color: #b45309; font-weight: 700; margin-top: 3px; }
     .c-key { text-align: right; white-space: nowrap; font-size: 19px; font-weight: 900; color: #0f172a; padding-left: 14px; }
     .packet-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; }
@@ -2706,7 +2761,7 @@
         </div>
         <div class="floor-meta">
           ${songs.length} Songs${dateLabel}<br />
-          Keys &amp; Capos for: ${escapeHtml(me.name)}
+          Actual Keys Played
         </div>
       </div>
       <table class="floor-table">${floorRowsHtml}</table>

@@ -136,7 +136,24 @@ async function run() {
     assert.equal(ChordEngine.transposeChord('Am7', -2, false), 'Gm7');
     assert.equal(ChordEngine.transposeChord('Cadd9', 5, true), 'Fadd9');
     assert.equal(ChordEngine.computeConcertKey('G', 0, 2, false), 'A');
+    assert.equal(ChordEngine.computeConcertKey('G', 0, 3, false), 'Bb');
+    assert.equal(ChordEngine.computeConcertKey('G', 0, 1, false), 'Ab');
     assert.equal(ChordEngine.computeConcertKey('Am', -2, 3, true), 'Bbm');
+
+    const fings = ChordEngine.extractStoredFingerings([
+      'F#m  xx42xx (last time xx420x)',
+      '[ch]C[/ch]*     x32013',
+      'C6: x322x0 (I use the finger on the G string',
+      'Bb = x13331 (bar chord) or xx3331',
+      '[Intro:] G G(add A Bflat like 320013) G(add A C like 320033)'
+    ].join('\n'));
+    assert.deepEqual(fings.map(f => f.text), [
+      'F#m: xx42xx / xx420x',
+      'C*: x32013',
+      'C6: x322x0',
+      'Bb: x13331 / xx3331',
+      'G: 320013 / 320033'
+    ]);
   });
 
   await test('Parses Ultimate Guitar [ch] and [tab] markup plus plain chords-over-lyrics', () => {
@@ -262,7 +279,7 @@ async function run() {
   await test('GET /healthz, First-Run Setup (when empty), and /api/auth/me confirm Admin & zero password_hash leaks', async () => {
     let r = await api('/healthz');
     assert.equal(r.status, 200);
-    assert.equal(r.json.appVersion, '1.24.2', 'Expected appVersion 1.24.2 handshake in /healthz');
+    assert.equal(r.json.appVersion, '1.24.3', 'Expected appVersion 1.24.3 handshake in /healthz');
 
     if (r.json.needsSetup) {
       const setupRes = await api('/api/setup', {
@@ -359,7 +376,7 @@ async function run() {
     assert.ok(css.includes('body.gig-mode'), 'Missing Gig Mode stylesheet rules');
     assert.ok(css.includes('@media (min-width: 640px)'), 'Missing 640px portrait tablet 2-Col media query');
     assert.ok(js.includes('enterGigMode') && js.includes('touchstart') && js.includes('touchend'), 'Missing Gig Mode or touch swipe handlers in app.js');
-    assert.ok(sw.includes('songbook-shell-v42'), 'Service worker cache version not bumped to v42');
+    assert.ok(sw.includes('songbook-shell-v43'), 'Service worker cache version not bumped to v43');
     assert.ok(html.includes('id="btn-stage-rec"') && html.includes('id="btn-gig-rec"') && js.includes('canUseStageRecorder') && !js.includes('isAndroidStageDevice') && js.includes('audio/mp4') && js.includes('toggleStageRecording') && js.includes('audioBitsPerSecond: 16000') && js.includes('echoCancellation: false') && css.includes('.stage-rec-btn.recording'), 'Missing Admin-only cross-device 1-tap mono stage recorder');
     assert.ok(js.includes('safeHexColor') && js.includes('data-setlist-id="${escapeHtml(setlistId)}"') && js.includes('confirmModalCloseIfDirty') && css.includes('.sheet-stanza'), 'Missing v1.24.0 XSS escaping, hex color sanitizer, dirty-modal guard, or 2-column stanza grouping');
     assert.ok(html.includes('id="btn-end-back-library"') && html.includes('id="btn-gig-back-library"') && html.includes('mobile-menu-btn') && css.includes('nav-back-btn') && css.includes('body.song-open') && css.includes('.icon-btn.mobile-menu-btn') && css.includes('width: 48px'), 'Missing sky-blue back buttons or enlarged gold mobile lists menu button');
@@ -1251,7 +1268,7 @@ async function run() {
 
       const backupPayload = {
         app: 'open-songbook',
-        version: '1.24.2',
+        version: '1.24.3',
         duplicate_mode: 'create',
         members: [{ id: testUserA.id, username: testUserA.username, name: testUserA.name }],
         songs: [{

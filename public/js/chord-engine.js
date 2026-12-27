@@ -89,8 +89,95 @@
     const m = originalKey.trim().match(/^([A-G](?:#|b)?)(m)?/i);
     if (!m) return originalKey;
     const isMinor = Boolean(m[2]);
-    const root = transposeNote(m[1], transposeSteps + capo, preferFlats);
+    const useFlats = shouldPreferFlats(originalKey, transposeSteps + capo, preferFlats);
+    const root = transposeNote(m[1], transposeSteps + capo, useFlats);
     return root + (isMinor ? 'm' : '');
+  }
+
+  function normalizeFretGridToken(rawTok) {
+    if (!rawTok) return '';
+    const tok = String(rawTok).replace(/^[,.;:!?()[\]{}'"]+|[,.;:!?()[\]{}'"]+$/g, '');
+    if (!tok) return '';
+    if (/^(?:[xX]|\d{1,2})(?:-(?:[xX]|\d{1,2})){5}$/.test(tok)) {
+      const parts = tok.split('-');
+      for (const p of parts) {
+        if (!/^[xX]$/.test(p)) {
+          const n = Number(p);
+          if (n < 0 || n > 24) return '';
+        }
+      }
+      return parts.map(p => (p === 'X' ? 'x' : p)).join('-');
+    }
+    if (/^[xX0-9]{6,7}$/.test(tok)) {
+      if (!/[xX]/.test(tok) && !/^[0-7]{6,7}$/.test(tok)) return '';
+      return tok.replace(/X/g, 'x');
+    }
+    return '';
+  }
+
+  // Extract custom 6-string guitar chord fingering definitions stored in a song's text
+  // (e.g. "C* x32013", "F#m xx42xx (last time xx420x)", "Bb = x13331 or xx3331", "[Chords used] C .... 332010")
+  function extractStoredFingerings(content) {
+    if (!content) return [];
+    const lines = String(content).replace(/\r\n/g, '\n').split('\n');
+    const byChord = new Map();
+    const order = [];
+    let inTab = false;
+
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (/^\[tab\]$/i.test(trimmed)) { inTab = true; continue; }
+      if (/^\[\/tab\]$/i.test(trimmed)) { inTab = false; continue; }
+      if (inTab || !trimmed || isAsciiTabLine(rawLine)) continue;
+
+      const noCh = trimmed.replace(/\[\/?ch\]/gi, '');
+      if (!/[xX0-9]{6}|\b(?:[xX]|\d{1,2})(?:-(?:[xX]|\d{1,2})){5}\b/.test(noCh)) continue;
+
+      // Strip prose inside parentheses while preserving any fret grids mentioned inside parens (handles unclosed multiline parens too)
+      const unwrapped = noCh.replace(/\(([^)]*)(?:\)|$)/g, (_, inner) => {
+        const innerGrids = String(inner)
+          .split(/[\s,;|=/]+/)
+          .map(normalizeFretGridToken)
+          .filter(Boolean);
+        return innerGrids.length ? ` ${innerGrids.join(' ')} ` : ' ';
+      });
+
+      const tokens = unwrapped
+        .replace(/->|→/g, ' ')
+        .split(/[\s,;|=]+/)
+        .filter(Boolean);
+
+      let currentChord = '';
+      for (const tok of tokens) {
+        const grid = normalizeFretGridToken(tok);
+        if (grid) {
+          if (!byChord.has(currentChord)) {
+            byChord.set(currentChord, []);
+            order.push(currentChord);
+          }
+          const arr = byChord.get(currentChord);
+          if (!arr.includes(grid)) arr.push(grid);
+          continue;
+        }
+        const cleaned = tok.replace(/^[.:;,'"]+|[.:;,'"]+$/g, '');
+        if (!cleaned) continue;
+        const hasLeadStar = cleaned.startsWith('*');
+        const hasTrailStar = cleaned.endsWith('*');
+        const core = cleaned.replace(/^\*+|\*+$/g, '');
+        if (core && isChordToken(core)) {
+          currentChord = (hasLeadStar || hasTrailStar) ? `${core}*` : core;
+        }
+      }
+    }
+
+    return order.map(chord => {
+      const grids = byChord.get(chord) || [];
+      return {
+        chord,
+        grids,
+        text: chord ? `${chord}: ${grids.join(' / ')}` : grids.join(' / ')
+      };
+    });
   }
 
   // Detect if a plain-text line is an ASCII guitar/bass/uke tablature line (e.g., e|---0---3---| or e------0----|)
@@ -2154,6 +2241,7 @@
     transposeChord,
     shouldPreferFlats,
     computeConcertKey,
+    extractStoredFingerings,
     detectPlayedKey,
     parseSongContent,
     getChordVoicings,

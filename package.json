@@ -1,6 +1,6 @@
 {
   "name": "open-songbook",
-  "version": "1.24.2",
+  "version": "1.24.3",
   "description": "Self-hosted, offline-first shared band guitar chord, tab & stage setlist PWA",
   "main": "server.js",
   "license": "MIT",
