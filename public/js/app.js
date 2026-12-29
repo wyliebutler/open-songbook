@@ -2,8 +2,7 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.24.4';
-  const WIDE_STAGE_BREAKPOINT = 1024;
+  const CLIENT_APP_VERSION = '1.24.5';
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -127,14 +126,6 @@
     showDiagrams: false,
     twoColumns: false,
     pcSidebarCollapsed: localStorage.getItem(sKey('pc_sidebar_collapsed')) === '1',
-    wideColOverrides: (() => {
-      try {
-        const parsed = JSON.parse(localStorage.getItem(sKey('wide_col_overrides')) || '{}');
-        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
-      } catch {
-        return {};
-      }
-    })(),
     setlistBuilderScope: 'all', // 'mine' | 'all'
     ownersBySongId: new Map(),
     collectionCountByMemberId: new Map(),
@@ -1312,18 +1303,6 @@
     }
   }
 
-  function isEffectiveTwoColumns(songId, ms) {
-    const w = window.innerWidth || 0;
-    if (w < 640) return false;
-    if (w >= WIDE_STAGE_BREAKPOINT) {
-      if (songId && Object.prototype.hasOwnProperty.call(state.wideColOverrides, songId)) {
-        return Boolean(state.wideColOverrides[songId]);
-      }
-      return true;
-    }
-    return Boolean(ms && ms.two_columns);
-  }
-
   function getParsedStageSong(song, transpose, preferFlats) {
     const cacheKey = `${song.updated_at}|${transpose}|${Boolean(preferFlats)}`;
     if (song._parsedStageKey === cacheKey && song._parsedStageData) {
@@ -1376,7 +1355,7 @@
       : Number(song.capo || 0);
     const fontSize = Number(ms.font_size || 17);
     const scrollSpeed = Number(ms.scroll_speed || 2.5);
-    const twoCols = isEffectiveTwoColumns(song.id, ms);
+    const twoCols = Boolean(ms.two_columns);
     $('song-scroll-container')?.classList.toggle('two-col-stage', twoCols);
 
     // Compact 1-line Header & toolbar controls
@@ -4122,23 +4101,11 @@
     $('btn-toggle-cols').addEventListener('click', () => {
       if (!state.currentSongId) return;
       const cur = getMemberSong(state.activeMemberId, state.currentSongId);
-      const w = window.innerWidth || 0;
-      if (w < 640) {
-        const nextCols = !cur.two_columns;
-        saveMemberSongPatch(state.currentSongId, { two_columns: nextCols });
-        if (nextCols) {
-          showToast('Rotate phone sideways (or use a tablet) for 2-Column view');
-        }
-        return;
-      }
-      const nextCols = !isEffectiveTwoColumns(state.currentSongId, cur);
-      if (w >= WIDE_STAGE_BREAKPOINT) {
-        state.wideColOverrides[state.currentSongId] = nextCols;
-        try {
-          localStorage.setItem(sKey('wide_col_overrides'), JSON.stringify(state.wideColOverrides));
-        } catch {}
-      }
+      const nextCols = !cur.two_columns;
       saveMemberSongPatch(state.currentSongId, { two_columns: nextCols });
+      if (nextCols && window.innerWidth < 640) {
+        showToast('Rotate phone sideways (or use a tablet) for 2-Column view');
+      }
     });
 
     // Phone Stage Toolbar "⚙ More" secondary controls toggle

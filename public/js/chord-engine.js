@@ -180,11 +180,11 @@
     });
   }
 
-  // Detect if a plain-text line is an ASCII guitar/bass/uke tablature line (e.g., e|---0---3---| or e------0----|)
+  // Detect if a plain-text line is an ASCII guitar/bass/uke tablature line (e.g., e|---0---3---| or e+--3--5\3--| or e------0----|)
   function isAsciiTabLine(line) {
     const t = line.trim();
     if (!t) return false;
-    if (/^(?:[eEbBgGdDaA][#b]?|[1-6])\s*\|[-0-9hHpPbBrRsS/\\~xX()*^|.\s]{4,}/.test(t)) return true;
+    if (/^(?:[eEbBgGdDaA][#b]?|[1-6])\s*[|+][-0-9hHpPbBrRsS/\\~xX()*^|.\s]{4,}/.test(t)) return true;
     if (/^(?:[eEbBgGdDaA][#b]?|[1-6])\s*:?\s*-[-0-9hHpPbBrRsS/\\~xX()*^|.\s]{5,}/.test(t) && (t.match(/-/g) || []).length >= 4) return true;
     if (/^\|[-0-9hHpPbBrRsS/\\~xX|.\s]{6,}\|?$/.test(t) && (t.match(/-/g) || []).length >= 4) return true;
     return false;
@@ -988,6 +988,7 @@
 
   const NAMED_ENTITIES = {
     amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+    acute: "'", lrm: '', rlm: '',
     ndash: '–', mdash: '—', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”',
     hellip: '…', copy: '©', reg: '®',
     eacute: 'é', Eacute: 'É', egrave: 'è', ecir: 'ê', ecirc: 'ê', euml: 'ë',
@@ -1964,10 +1965,26 @@
     if (!trimmed) return false;
     const b = trimmed.match(/^\[([^[\]]+)\]$/);
     if (b && !trimmed.includes('[ch]') && !isChordToken(b[1].trim())) return true;
-    const c = trimmed.match(/^([A-Za-z][A-Za-z0-9\s\-]{1,28}):$/);
+    const c = trimmed.match(/^([A-Za-z][A-Za-z0-9\s\-#]{1,28}):(?:\s*\[[0-9]+\s*m\].*)?$/i);
     if (c && SECTION_NAMES.test(c[1])) return true;
-    if (/^(?:verse|chorus|bridge|intro|outro|interlude|solo|instrumental|refrain|pre-?chorus|coda|tag)(?:\s+\d+)?$/i.test(trimmed)) return true;
+    if (/^(?:verse|chorus|bridge|intro|outro|interlude|solo|instrumental|refrain|pre-?chorus|coda|tag)(?:\s*#?\d+)?$/i.test(trimmed)) return true;
     return false;
+  }
+
+  function normalizeSectionLabelForCleaner(curTrim) {
+    let s = (curTrim.startsWith('[') && curTrim.endsWith(']'))
+      ? curTrim.slice(1, -1).trim()
+      : curTrim.trim();
+    // Clean UG measure-count suffixes like "VERSE #1: [16 M]" or "CHORUS #4: [14 M] 'CODA' -"
+    const mCoda = s.match(/^([A-Za-z\s-]+?)\s*#?(\d+)?\s*:\s*\[\d+\s*M\]\s*['"]?([A-Za-z0-9\s-]*)['"]?\s*-?$/i);
+    if (mCoda) {
+      const base = mCoda[1].trim().replace(/\b\w+/g, w => w[0].toUpperCase() + w.slice(1).toLowerCase());
+      const num = mCoda[2] ? ` ${mCoda[2]}` : '';
+      const extra = (mCoda[3] || '').replace(/[-]+$/g, '').trim();
+      const fmtExtra = extra ? ` - ${extra[0].toUpperCase() + extra.slice(1).toLowerCase()}` : '';
+      return `${base}${num}${fmtExtra}`.trim();
+    }
+    return s.replace(/:$/, '').replace(/\s+#(\d+)\b/, ' $1').trim();
   }
 
   function isPureChordRowForCleaner(line) {
@@ -1986,15 +2003,18 @@
   }
 
   function isChordFingeringLegendLine(trimmed) {
-    // Matches lines like "[ch]A/F#[/ch] 2x222x" or "G: 320003  Cadd9: x32033" or "Dmaj7 x57675 C#m7 x46454"
-    const noCh = trimmed.replace(/\[ch\](.*?)\[\/ch\]/gi, '$1');
+    // Matches lines like "[ch]A/F#[/ch] 2x222x", "G: 320003  Cadd9: x32033", or spaced "Em  -  0  2  2  0  0  0   E  G-B-E"
+    const noCh = trimmed.replace(/\[ch\](.*?)\[\/ch\]/gi, '$1').trim();
+    if (/^[A-G][#b]?[a-z0-9/*]*\s*[-:=]\s*(?:[xX]|\d{1,2})(?:\s+(?:[xX]|\d{1,2})){5}\b/i.test(noCh)) {
+      return true;
+    }
     const fingeringMatches = noCh.match(/\b[xX0-9]{5,7}\b/g);
     if (!fingeringMatches) return false;
     // Verify at least one token looks like a real 6-string/5-string fret grid (not a year like 19750)
     if (!fingeringMatches.some(f => /^[xX0-9]{6}$/.test(f))) return false;
     const remainder = noCh
       .replace(/\b[xX0-9]{5,7}\b/g, ' ')
-      .replace(/[:=(),|\-–—/]+/g, ' ')
+      .replace(/[:=(),|\-–—/*]+/g, ' ')
       .trim();
     if (!remainder) return true;
     const remTokens = remainder.split(/\s+/).filter(Boolean);
@@ -2005,22 +2025,29 @@
     if (!trimmed) return false;
     const noCh = trimmed.replace(/\[ch\](.*?)\[\/ch\]/gi, '$1').trim();
 
-    // Divider rules (----, ====, ****, ____)
-    if (/^[-=*_~]{4,}$/.test(noCh)) return true;
+    // Divider rules (----, ====, ****, ____, XXXXXXXX, ----   ----)
+    if (/^[-=*_~]{4,}$/.test(noCh) || /^[xX]{12,}$/.test(noCh) || /^[-=]{4,}(?:\s+[-=]{4,})+$/.test(noCh)) return true;
 
-    // URLs & email lines
+    // URLs & email lines (including obfuscated "at gmail dot com" / "(at)gmail.com")
     if (/^https?:\/\/\S+$/i.test(noCh) || /^www\.\S+$/i.test(noCh)) return true;
     if (/(?:youtube\.com\/watch|youtu\.be\/|ultimate-guitar\.com|open\.spotify\.com)/i.test(noCh)) return true;
-    if (/\b[\w.+-]+@(?:gmail|yahoo|hotmail|outlook|aol|icloud)\.[a-z]{2,}\b/i.test(noCh)) return true;
+    if (/^(?:e-?mail|contact)\s*:/i.test(noCh)) return true;
+    if (/\b[\w.+-]+\s*(?:@|\(at\)|\s+at\s+)\s*(?:gmail|yahoo|hotmail|outlook|aol|icloud|[a-z0-9.-]+\.edu)\s*(?:\.|\s+dot\s+)?\s*(?:com|net|org|ca|co\.uk)?\b/i.test(noCh)) return true;
 
-    // Chord fingering definitions (e.g. "A/F# 2x222x", "C#m7 x46454")
+    // Chord fingering definitions & GUITAR/KEYBOARD string-tuning tables
     if (isChordFingeringLegendLine(trimmed)) return true;
+    if (/^guitar\s+keyboard$/i.test(noCh)) return true;
+    if (/^E\s+A\s+D\s+G\s+B\s+e(?:\s+|$)/.test(noCh)) return true;
 
     // Standalone Capo / Tuning / Key / Tempo / Difficulty / Author / Strumming / CHORDS heading metadata lines
-    if (/^(?:no\s+capo|capo\s*(?:on|:|-)?\s*(?:the\s*)?(?:\d+|I{1,3}|IV|V|VI{0,3})(?:st|nd|rd|th)?(?:\s*fret)?\.?)$/i.test(noCh)) return true;
+    if (/^(?:no\s+capo|capo\s*(?:on|:|-)?\s*(?:the\s*)?(?:\d+|I{1,3}|IV|V|VI{0,3})(?:st|nd|rd|th)?(?:\s*fret)?\s*\*?\.?)$/i.test(noCh)) return true;
+    if (/^capo\s+\d+\s+to\s+be\s+in\s+tune\b/i.test(noCh) && noCh.length < 70) return true;
     if (/^(?:tuning|standard\s+tuning|drop\s+[a-g]|half[- ]step\s+down|dadgad)\b/i.test(noCh) && noCh.length < 75) return true;
-    if (/^(?:tabbed|transcribed|submitted|arranged|chords|created|posted)\s+by\b/i.test(noCh)) return true;
-    if (/^(?:author|artist|song|title|album|difficulty|tempo|bpm|time\s+signature|strumming(?:\s+pattern)?|picking(?:\s+pattern)?|chords?\s+used)\s*[:=-]/i.test(noCh)) return true;
+    if (/^(?:tabbed|transcribed|submitted|arranged|chorded|chords|created|posted|notated|written)\s+by\b/i.test(noCh)) return true;
+    if (/^(?:author|artist|song|title|album|recorded|from|difficulty|tempo|bpm|time\s+signature|strumming(?:\s+pattern)?|picking(?:\s+pattern)?|chords?\s+used)\s*[:=-]/i.test(noCh)) return true;
+    if (/^\d\/\d\s+time\s*@\s*\d+\s*bpm\b/i.test(noCh)) return true;
+    if (/^chords?\s*:\s*\(relative\s+to\s+capo\)$/i.test(noCh)) return true;
+    if (/^\*{2,}.*strumming\s+patterns.*\*{2,}$/i.test(noCh)) return true;
     if (/^(?:chords?|chords?\s+used)\s*:?$/i.test(noCh)) return true;
     if (/^page\s+\d+\s*(?:\/|of)\s*\d+$/i.test(noCh)) return true;
     if (/^(?:key|original\s+key|tonality)\s*[:=-]\s*[A-G][#b]?\s*(?:m|min|maj|major|minor)?\.?$/i.test(noCh)) return true;
@@ -2039,6 +2066,89 @@
   // Strictly tab-author technical chatter (never common song lyric words like "strumming", "listen", or "fret"!)
   const CHATTER_KEYWORDS_RE = /\b(?:this\s+tab|my\s+first\s+tab|first\s+tab\s+so|tabbed\s+(?:in|by)|standard\s+tuning|half[- ]step\s+down|(?:6th|5th|4th|3rd|2nd|1st)\s+string|chord\s+changes\s+may|transpose\s+how\s*ever|help\s+me\s+out\s+if\s+you\s+notice|corrections?\s+appreciated|rate\s+this\s+tab)\b/i;
 
+  const CYRILLIC_HOMOGLYPHS = {
+    '\u0430': 'a', '\u0435': 'e', '\u043E': 'o', '\u0440': 'p', '\u0441': 'c', '\u0443': 'y', '\u0445': 'x',
+    '\u0410': 'A', '\u0412': 'B', '\u0415': 'E', '\u041A': 'K', '\u041C': 'M', '\u041D': 'H', '\u041E': 'O', '\u0420': 'P', '\u0421': 'C', '\u0422': 'T', '\u0425': 'X'
+  };
+
+  function normalizeRawChartCharacters(str) {
+    return decodeHtmlEntities(String(str || ''))
+      .replace(/\r\n/g, '\n')
+      // Strip zero-width invisible characters
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+      // Normalize non-monospace Unicode narrow/thin/nbsp spaces (e.g. U+2005, U+205F from UG/Genius) to standard 1ch space
+      .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+      // Normalize Cyrillic lookalike homoglyphs to Latin ASCII
+      .replace(/[\u0410\u0412\u0415\u041A\u041C\u041D\u041E\u0420\u0421\u0422\u0425\u0430\u0435\u043E\u0440\u0441\u0443\u0445]/g, ch => CYRILLIC_HOMOGLYPHS[ch] || ch)
+      // Normalize Unicode musical sharp/flat symbols
+      .replace(/♯/g, '#')
+      .replace(/♭/g, 'b')
+      // Fix broken UG [ch] tags erroneously wrapping letters inside a lyric word (e.g. "[ch]E[/ch]VERYTIME" -> "EVERYTIME")
+      .replace(/([A-Za-z])\[ch\]([A-Za-z#b0-9/]+)\[\/ch\]/g, '$1$2')
+      .replace(/\[ch\]([A-Za-z#b0-9/]+)\[\/ch\]([A-Za-z])/g, '$1$2');
+  }
+
+  // Strip annoying '|' measure barlines touching chords or sitting on chord-over-lyric rows while keeping exact column alignment
+  function cleanPipesFromChordLines(lines) {
+    const out = [...lines];
+    for (let i = 0; i < out.length; i++) {
+      const line = out[i];
+      if (!line.includes('|')) continue;
+      const trimmed = line.trim();
+      if (!trimmed || isAsciiTabLine(trimmed)) continue;
+      const hasCh = /\[ch\].*?\[\/ch\]/i.test(line);
+      if (!hasCh && !isPureChordRowForCleaner(line)) continue;
+
+      // Determine if the next non-blank (or immediate next) line is a paired lyric line
+      let nextIdx = i + 1;
+      // Some UG charts put a blank line between "|[ch]Em[/ch]" and the lyric line (e.g. Save The Last Dance / Turn The Page)
+      if (nextIdx < out.length && !out[nextIdx].trim() && nextIdx + 1 < out.length) {
+        const afterBlank = out[nextIdx + 1].trim();
+        if (
+          afterBlank &&
+          !isSectionLineForCleaner(afterBlank) &&
+          !isPureChordRowForCleaner(afterBlank) &&
+          !/\[ch\].*?\[\/ch\]/i.test(afterBlank) &&
+          !isAsciiTabLine(afterBlank)
+        ) {
+          // Collapse the artificial blank line separating a piped chord line from its lyric!
+          out.splice(nextIdx, 1);
+        }
+      }
+      const nextLine = i + 1 < out.length ? out[i + 1] : '';
+      const nextTrim = nextLine.trim();
+      const pairedWithLyric = Boolean(
+        nextTrim &&
+        !isSectionLineForCleaner(nextTrim) &&
+        !isPureChordRowForCleaner(nextTrim) &&
+        !/\[ch\].*?\[\/ch\]/i.test(nextLine) &&
+        !isAsciiTabLine(nextTrim)
+      );
+
+      if (pairedWithLyric) {
+        // Replace '|:', ':|', '|' with equal-width spaces so every chord stays locked to the exact syllable column below!
+        out[i] = line.replace(/\|:|:\||\|+/g, m => ' '.repeat(m.length)).replace(/\s+$/, '');
+        // If both chord line and lyric line now share an extra 1-space left indent from a leading '|', unindent both by 1 space
+        if (line.startsWith('|') && out[i].startsWith(' ') && out[i + 1].startsWith(' ')) {
+          out[i] = out[i].slice(1);
+          out[i + 1] = out[i + 1].slice(1);
+        }
+      } else if (/\|\[ch\]|\[\/ch\]\|/i.test(line)) {
+        // Standalone chord row with '|' touching chords (e.g. "|[ch]Em[/ch]   |[ch]Em[/ch]   |")
+        const hasEmptyBar = /\|\s+\|/.test(line);
+        if (!hasEmptyBar) {
+          out[i] = line.replace(/\|:|:\||\|+/g, ' ').replace(/\s+$/, '').replace(/^\s+/, '');
+        } else {
+          out[i] = line
+            .replace(/\|(\[ch\])/gi, '| $1')
+            .replace(/(\[\/ch\])\|/gi, '$1 |')
+            .replace(/\s+$/, '');
+        }
+      }
+    }
+    return out;
+  }
+
   function cleanStageChart(rawContent, meta = {}) {
     if (!rawContent || !String(rawContent).trim()) return '';
 
@@ -2046,9 +2156,8 @@
     const normTitle = normAlpha(meta.title);
     const normArtist = normAlpha(meta.artist);
 
-    // 1. Normalize line endings, unwrap UG [tab]...[/tab] wrappers, and strip inline "(x0545x)" 6-string fret grids
-    const unwrapped = String(rawContent)
-      .replace(/\r\n/g, '\n')
+    // 1. Normalize entities/spaces/homoglyphs, unwrap UG [tab]...[/tab] wrappers, and strip inline "(x0545x)" 6-string fret grids
+    const unwrapped = normalizeRawChartCharacters(rawContent)
       .replace(/\[tab\]/gi, '')
       .replace(/\[\/tab\]/gi, '')
       .replace(/\(\s*[xX0-9]{6}\s*\)/g, '');
@@ -2059,7 +2168,11 @@
     let inChordsDiagramLegend = false;
 
     for (let i = 0; i < rawLines.length; i++) {
-      const line = rawLines[i].replace(/\s+$/, '');
+      // Strip inline right-margin ASCII credit boxes (e.g. "   ***** / * Tabbed by *") without disturbing chords or lyrics on the left
+      const line = rawLines[i]
+        .replace(/\s{4,}\*{5,}\s*$/, '')
+        .replace(/\s{4,}\*\s*(?:tabbed\s+by|[A-Za-z .'-]{3,28})\s*\*\s*$/i, '')
+        .replace(/\s+$/, '');
       const trimmed = line.trim();
 
       if (!trimmed) {
@@ -2104,12 +2217,19 @@
         inChordsDiagramLegend = false;
       }
 
-      // Strip redundant leading "Song Title - Artist" echo line at the very top of the body
-      if (!seenFirstSectionOrPair && normTitle && i < 6) {
-        const normLine = normAlpha(trimmed.replace(/\b(?:chords?|tabs?|by)\b/gi, ''));
+      // Strip redundant leading "Song Title - Artist" or "Song Title chords" echo line at the very top of the body
+      if (!seenFirstSectionOrPair && normTitle && i < 8) {
+        const strippedEcho = trimmed
+          .replace(/\s*\(live\)\s*/gi, ' ')
+          .replace(/\b(?:chords?|tabs?|by|and|the)\b/gi, ' ');
+        const normLine = normAlpha(strippedEcho);
+        const normTitleNoThe = normAlpha(String(meta.title || '').replace(/\b(?:and|the)\b/gi, ' '));
+        const normArtistNoThe = normAlpha(String(meta.artist || '').replace(/\b(?:and|the)\b/gi, ' '));
         if (
           normLine === normTitle ||
-          (normArtist && (normLine === normTitle + normArtist || normLine === normArtist + normTitle))
+          (normTitleNoThe && normLine === normTitleNoThe) ||
+          (normArtist && (normLine === normTitle + normArtist || normLine === normArtist + normTitle)) ||
+          (normTitleNoThe && normArtistNoThe && (normLine === normTitleNoThe + normArtistNoThe || normLine === normArtistNoThe + normTitleNoThe))
         ) {
           continue;
         }
@@ -2181,7 +2301,7 @@
       }
     }
 
-    const sliced = kept.slice(startIdx);
+    const sliced = cleanPipesFromChordLines(kept.slice(startIdx));
 
     // 3. Remove empty Section Headers (e.g. [Intro] or [Solo] that ONLY contained 6-string ASCII tab!)
     //    while KEEPING [Intro] / [Solo] if raw chords remain underneath!
@@ -2198,8 +2318,8 @@
           idx = look;
           continue;
         }
-        // Normalize bare "Verse 1" / "Chorus:" into clean "[Verse 1]" / "[Chorus]" and skip blank lines directly under header
-        const cleanLabel = curTrim.replace(/^\[|\]$/g, '').replace(/:$/, '').trim();
+        // Normalize bare "Verse 1" / "Chorus:" / "VERSE #1: [16 M]" into clean "[Verse 1]" / "[Chorus]" and skip blank lines directly under header
+        const cleanLabel = normalizeSectionLabelForCleaner(curTrim);
         if (withoutEmptySections.length > 0 && withoutEmptySections[withoutEmptySections.length - 1] !== '') {
           withoutEmptySections.push('');
         }
