@@ -2,7 +2,8 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.24.3';
+  const CLIENT_APP_VERSION = '1.24.4';
+  const WIDE_STAGE_BREAKPOINT = 1024;
   const REHEARSAL_POLL_MS = 60000;
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
@@ -125,6 +126,15 @@
     stageToolbarExpanded: false,
     showDiagrams: false,
     twoColumns: false,
+    pcSidebarCollapsed: localStorage.getItem(sKey('pc_sidebar_collapsed')) === '1',
+    wideColOverrides: (() => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(sKey('wide_col_overrides')) || '{}');
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+      } catch {
+        return {};
+      }
+    })(),
     setlistBuilderScope: 'all', // 'mine' | 'all'
     ownersBySongId: new Map(),
     collectionCountByMemberId: new Map(),
@@ -1291,6 +1301,7 @@
     state.activeSetlistContext = null;
 
     document.body.classList.remove('song-open');
+    closeMobileSidebar();
     $('view-song').classList.add('hidden');
     $('view-library').classList.remove('hidden');
     if (!skipLibraryRender) {
@@ -1299,6 +1310,18 @@
       }
       $('view-library').scrollTop = state.libraryScrollTop || 0;
     }
+  }
+
+  function isEffectiveTwoColumns(songId, ms) {
+    const w = window.innerWidth || 0;
+    if (w < 640) return false;
+    if (w >= WIDE_STAGE_BREAKPOINT) {
+      if (songId && Object.prototype.hasOwnProperty.call(state.wideColOverrides, songId)) {
+        return Boolean(state.wideColOverrides[songId]);
+      }
+      return true;
+    }
+    return Boolean(ms && ms.two_columns);
   }
 
   function getParsedStageSong(song, transpose, preferFlats) {
@@ -1353,7 +1376,8 @@
       : Number(song.capo || 0);
     const fontSize = Number(ms.font_size || 17);
     const scrollSpeed = Number(ms.scroll_speed || 2.5);
-    const twoCols = Boolean(ms.two_columns);
+    const twoCols = isEffectiveTwoColumns(song.id, ms);
+    $('song-scroll-container')?.classList.toggle('two-col-stage', twoCols);
 
     // Compact 1-line Header & toolbar controls
     $('stage-song-title').textContent = song.title;
@@ -3442,6 +3466,21 @@
     }
   }
 
+  function isOverlaySidebarMode() {
+    return (window.innerWidth || 0) <= 860 || document.body.classList.contains('song-open');
+  }
+
+  function syncSidebarUiState() {
+    document.body.classList.toggle('pc-sidebar-collapsed', Boolean(state.pcSidebarCollapsed));
+    const btn = $('btn-mobile-menu');
+    const sb = $('sidebar');
+    if (!btn || !sb) return;
+    const expanded = isOverlaySidebarMode()
+      ? sb.classList.contains('open')
+      : !state.pcSidebarCollapsed;
+    btn.setAttribute('aria-expanded', String(expanded));
+  }
+
   function closeMobileSidebar() {
     const sb = $('sidebar');
     if (sb.classList.contains('open')) {
@@ -3449,14 +3488,168 @@
     }
     sb.classList.remove('open');
     $('sidebar-backdrop').classList.add('hidden');
+    syncSidebarUiState();
+  }
+
+  // Tablet-style mouse click-and-drag scrolling with smooth momentum for scrollbar-free PC views
+  function attachMouseDragScroll() {
+    const DRAG_THRESHOLD_PX = 6;
+    let activeDrag = null;
+    let momentumRaf = null;
+    let suppressClickUntil = 0;
+
+    const stopMomentum = () => {
+      if (momentumRaf) {
+        cancelAnimationFrame(momentumRaf);
+        momentumRaf = null;
+      }
+    };
+
+    const findDragScrollers = (startNode) => {
+      let el = startNode instanceof Element ? startNode : startNode?.parentElement;
+      let elY = null;
+      let elX = null;
+      while (el && el !== document.body && el !== document.documentElement && (!elY || !elX)) {
+        const st = window.getComputedStyle(el);
+        if (!elY && (st.overflowY === 'auto' || st.overflowY === 'scroll') && (el.scrollHeight > el.clientHeight + 2)) {
+          elY = el;
+        }
+        if (!elX && (st.overflowX === 'auto' || st.overflowX === 'scroll') && (el.scrollWidth > el.clientWidth + 2)) {
+          elX = el;
+        }
+        el = el.parentElement;
+      }
+      return (elY || elX) ? { elY, elX } : null;
+    };
+
+    window.addEventListener('click', (e) => {
+      if (performance.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    window.addEventListener('wheel', stopMomentum, { passive: true });
+
+    document.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0 || e.shiftKey || e.altKey) return;
+      stopMomentum();
+      if (e.target.closest('input, textarea, select, option, [contenteditable="true"], .drag-handle, .sw-chord-lane, .sw-chord-pill, .sw-spot-cursor, a[href], button:not(.nav-item):not(.ug-ver-pill):not(.source-filter-pill)')) {
+        return;
+      }
+      const targets = findDragScrollers(e.target);
+      if (!targets) return;
+      const now = performance.now();
+      activeDrag = {
+        elY: targets.elY,
+        elX: targets.elX,
+        startX: e.clientX,
+        startY: e.clientY,
+        startLeft: targets.elX ? targets.elX.scrollLeft : 0,
+        startTop: targets.elY ? targets.elY.scrollTop : 0,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        lastTs: now,
+        vx: 0,
+        vy: 0,
+        dragging: false
+      };
+    }, { passive: true });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!activeDrag || e.pointerType !== 'mouse') return;
+      const dx = e.clientX - activeDrag.startX;
+      const dy = e.clientY - activeDrag.startY;
+      if (!activeDrag.dragging) {
+        const relevantDist = Math.hypot(activeDrag.elX ? dx : 0, activeDrag.elY ? dy : 0);
+        if (relevantDist < DRAG_THRESHOLD_PX) return;
+        activeDrag.dragging = true;
+        document.body.classList.add('drag-scrolling');
+        try { window.getSelection()?.removeAllRanges(); } catch {}
+      }
+      const now = performance.now();
+      const dt = Math.max(1, now - activeDrag.lastTs);
+      const instVx = (e.clientX - activeDrag.lastX) / dt;
+      const instVy = (e.clientY - activeDrag.lastY) / dt;
+      activeDrag.vx = activeDrag.vx * 0.45 + instVx * 0.55;
+      activeDrag.vy = activeDrag.vy * 0.45 + instVy * 0.55;
+      activeDrag.lastX = e.clientX;
+      activeDrag.lastY = e.clientY;
+      activeDrag.lastTs = now;
+
+      if (activeDrag.elY) activeDrag.elY.scrollTop = activeDrag.startTop - dy;
+      if (activeDrag.elX) activeDrag.elX.scrollLeft = activeDrag.startLeft - dx;
+    }, { passive: true });
+
+    const finishMouseDrag = () => {
+      if (!activeDrag) return;
+      const finished = activeDrag;
+      activeDrag = null;
+      document.body.classList.remove('drag-scrolling');
+      if (!finished.dragging) return;
+      suppressClickUntil = performance.now() + 140;
+
+      const staleMs = performance.now() - finished.lastTs;
+      if (staleMs > 90) return;
+      let vx = finished.elX ? finished.vx : 0;
+      let vy = finished.elY ? finished.vy : 0;
+      if (Math.hypot(vx, vy) < 0.18) return;
+
+      let prevTs = performance.now();
+      const coast = (ts) => {
+        const dt = Math.min(40, Math.max(1, ts - prevTs));
+        prevTs = ts;
+        const decay = Math.pow(0.92, dt / 16);
+        vx *= decay;
+        vy *= decay;
+        if (Math.hypot(vx, vy) < 0.04) {
+          momentumRaf = null;
+          return;
+        }
+        let moved = false;
+        if (finished.elY) {
+          const bTop = finished.elY.scrollTop;
+          finished.elY.scrollTop -= vy * dt;
+          if (Math.abs(finished.elY.scrollTop - bTop) > 0.2) moved = true;
+        }
+        if (finished.elX) {
+          const bLeft = finished.elX.scrollLeft;
+          finished.elX.scrollLeft -= vx * dt;
+          if (Math.abs(finished.elX.scrollLeft - bLeft) > 0.2) moved = true;
+        }
+        if (!moved) {
+          momentumRaf = null;
+          return;
+        }
+        momentumRaf = requestAnimationFrame(coast);
+      };
+      momentumRaf = requestAnimationFrame(coast);
+    };
+
+    window.addEventListener('pointerup', finishMouseDrag, { passive: true });
+    window.addEventListener('pointercancel', finishMouseDrag, { passive: true });
+    window.addEventListener('blur', finishMouseDrag);
   }
 
   // Wire up all DOM events
   function bindEvents() {
-    // Mobile sidebar toggle
+    syncSidebarUiState();
+    attachMouseDragScroll();
+
+    // Sidebar toggle: slide-out drawer in Song View & on <=860px screens; collapsible docked sidebar in PC Library View
     $('btn-mobile-menu').addEventListener('click', () => {
-      const open = $('sidebar').classList.toggle('open');
-      $('sidebar-backdrop').classList.toggle('hidden', !open);
+      if (isOverlaySidebarMode()) {
+        const open = $('sidebar').classList.toggle('open');
+        $('sidebar-backdrop').classList.toggle('hidden', !open);
+        syncSidebarUiState();
+      } else {
+        closeMobileSidebar();
+        state.pcSidebarCollapsed = !state.pcSidebarCollapsed;
+        try {
+          localStorage.setItem(sKey('pc_sidebar_collapsed'), state.pcSidebarCollapsed ? '1' : '0');
+        } catch {}
+        syncSidebarUiState();
+      }
     });
     $('sidebar-backdrop').addEventListener('click', closeMobileSidebar);
 
@@ -3929,11 +4122,23 @@
     $('btn-toggle-cols').addEventListener('click', () => {
       if (!state.currentSongId) return;
       const cur = getMemberSong(state.activeMemberId, state.currentSongId);
-      const nextCols = !cur.two_columns;
-      saveMemberSongPatch(state.currentSongId, { two_columns: nextCols });
-      if (nextCols && window.innerWidth < 640) {
-        showToast('Rotate phone sideways (or use a tablet) for 2-Column view');
+      const w = window.innerWidth || 0;
+      if (w < 640) {
+        const nextCols = !cur.two_columns;
+        saveMemberSongPatch(state.currentSongId, { two_columns: nextCols });
+        if (nextCols) {
+          showToast('Rotate phone sideways (or use a tablet) for 2-Column view');
+        }
+        return;
       }
+      const nextCols = !isEffectiveTwoColumns(state.currentSongId, cur);
+      if (w >= WIDE_STAGE_BREAKPOINT) {
+        state.wideColOverrides[state.currentSongId] = nextCols;
+        try {
+          localStorage.setItem(sKey('wide_col_overrides'), JSON.stringify(state.wideColOverrides));
+        } catch {}
+      }
+      saveMemberSongPatch(state.currentSongId, { two_columns: nextCols });
     });
 
     // Phone Stage Toolbar "⚙ More" secondary controls toggle
@@ -5417,6 +5622,10 @@
           hideChordPopover();
           return;
         }
+        if ($('sidebar')?.classList.contains('open')) {
+          closeMobileSidebar();
+          return;
+        }
         if (state.ugPeekOpen && !$('modal-ug-import')?.classList.contains('hidden')) {
           renderUgSearchResults();
           closeCatalogPeek();
@@ -5524,6 +5733,11 @@
       const curW = window.innerWidth || 0;
       if (Math.abs(curW - lastStageWrapWidth) < 2) return;
       lastStageWrapWidth = curW;
+      if (!isOverlaySidebarMode() && $('sidebar')?.classList.contains('open')) {
+        closeMobileSidebar();
+      } else {
+        syncSidebarUiState();
+      }
       if (!state.currentSongId) return;
       if (resizeWrapRaf) cancelAnimationFrame(resizeWrapRaf);
       resizeWrapRaf = requestAnimationFrame(() => {

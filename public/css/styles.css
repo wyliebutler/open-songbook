@@ -53,6 +53,20 @@
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+body.drag-scrolling,
+body.drag-scrolling * {
+  cursor: grabbing !important;
+  user-select: none !important;
 }
 
 html, body {
@@ -1125,12 +1139,18 @@ body.song-open #brand-home {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
-  padding: 6px 12px;
+  gap: 5px 8px;
+  padding: 5px 12px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+.stage-toolbar .pill-btn {
+  height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
 }
 
 .stage-toolbar-group {
@@ -1143,7 +1163,7 @@ body.song-open #brand-home {
 .control-cluster {
   display: inline-flex;
   align-items: center;
-  height: 38px;
+  height: 34px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -1151,7 +1171,8 @@ body.song-open #brand-home {
   gap: 2px;
 }
 
-.scroll-cluster.active-scroll .stage-secondary-ctrl {
+.scroll-cluster.active-scroll .stage-secondary-ctrl,
+.scroll-cluster.active-scroll .stage-more-ctrl {
   display: inline-flex !important;
 }
 
@@ -1171,13 +1192,13 @@ body.song-open #brand-home {
 }
 
 .cluster-btn {
-  height: 32px;
-  min-width: 32px;
-  padding: 0 8px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
   border: none;
   border-radius: 6px;
   background: transparent;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
 }
@@ -1237,6 +1258,12 @@ body.song-open #brand-home {
   border-radius: 10px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
+}
+
+.song-scroll-container.two-col-stage .song-header-card,
+.song-scroll-container.two-col-stage .chord-diagrams-strip,
+.song-scroll-container.two-col-stage .song-end-nav {
+  max-width: 1380px;
 }
 
 .song-header-main {
@@ -3375,6 +3402,59 @@ body.gig-mode .song-header-card {
 .mobile-only,
 .stage-more-btn {
   display: none;
+}
+
+/* Song View Drawer Mode (All Viewports including PC) & Collapsible PC Library Sidebar */
+body.song-open .sidebar {
+  width: 272px;
+  position: fixed;
+  top: 58px;
+  bottom: 0;
+  left: 0;
+  z-index: 50;
+  transform: translateX(-100%);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+body.song-open .sidebar.open {
+  transform: translateX(0);
+  box-shadow: var(--shadow);
+}
+
+body.song-open .sidebar-backdrop {
+  position: fixed;
+  inset: 58px 0 0 0;
+  z-index: 45;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+@media (min-width: 861px) {
+  .icon-btn.mobile-menu-btn {
+    width: 42px;
+    height: 38px;
+    border-radius: 10px;
+  }
+
+  .icon-btn.mobile-menu-btn svg {
+    width: 21px;
+    height: 21px;
+  }
+
+  body.pc-sidebar-collapsed:not(.song-open) .sidebar {
+    display: none;
+  }
+}
+
+/* Compact 1-Row Stage Toolbar on Laptops, PCs (< 1460px) & Tablets */
+@media (max-width: 1459px) {
+  .stage-more-btn {
+    display: inline-flex;
+  }
+
+  .stage-toolbar:not(.expanded) .stage-more-ctrl {
+    display: none !important;
+  }
 }
 
 /* Responsive / Android Phone Adjustments */
