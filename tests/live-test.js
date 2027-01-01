@@ -308,7 +308,7 @@ async function run() {
   await test('GET /healthz, First-Run Setup (when empty), and /api/auth/me confirm Admin & zero password_hash leaks', async () => {
     let r = await api('/healthz');
     assert.equal(r.status, 200);
-    assert.equal(r.json.appVersion, '1.24.5', 'Expected appVersion 1.24.5 handshake in /healthz');
+    assert.equal(r.json.appVersion, '1.25.0', 'Expected appVersion 1.25.0 handshake in /healthz');
 
     if (r.json.needsSetup) {
       const setupRes = await api('/api/setup', {
@@ -405,7 +405,19 @@ async function run() {
     assert.ok(css.includes('body.gig-mode'), 'Missing Gig Mode stylesheet rules');
     assert.ok(css.includes('@media (min-width: 640px)'), 'Missing 640px portrait tablet 2-Col media query');
     assert.ok(js.includes('enterGigMode') && js.includes('touchstart') && js.includes('touchend'), 'Missing Gig Mode or touch swipe handlers in app.js');
-    assert.ok(sw.includes('songbook-shell-v45'), 'Service worker cache version not bumped to v45');
+    assert.ok(sw.includes('songbook-shell-v46'), 'Service worker cache version not bumped to v46');
+    assert.ok(
+      html.includes('id="scroll-speed-popover"') &&
+      html.includes('id="scroll-speed-slider"') &&
+      html.includes('id="btn-speed-picker"') &&
+      html.includes('id="btn-gig-speed"') &&
+      js.includes('BASE_SCROLL_PX_PER_SEC = 16') &&
+      js.includes('DEFAULT_SCROLL_SPEED = 1.0') &&
+      js.includes('toggleSpeedPopover') &&
+      css.includes('.scroll-speed-popover') &&
+      css.includes('.gig-scroll-group'),
+      'Missing v1.25.0 calibrated 1.0x (16 px/s) auto-scroll speed or tactile speed slider/presets popover'
+    );
     assert.ok(css.includes('scrollbar-width: none') && css.includes('body.song-open .sidebar') && css.includes('body.pc-sidebar-collapsed:not(.song-open) .sidebar') && css.includes('.stage-more-ctrl') && js.includes('attachMouseDragScroll') && !js.includes('WIDE_STAGE_BREAKPOINT'), 'Missing v1.24.5 tablet-on-PC zero-scrollbar, auto-drawer sidebar, compact 1-row toolbar, mouse drag-scroll, or 1-column default');
     assert.ok(html.includes('id="btn-stage-rec"') && html.includes('id="btn-gig-rec"') && js.includes('canUseStageRecorder') && !js.includes('isAndroidStageDevice') && js.includes('audio/mp4') && js.includes('toggleStageRecording') && js.includes('audioBitsPerSecond: 16000') && js.includes('echoCancellation: false') && css.includes('.stage-rec-btn.recording'), 'Missing Admin-only cross-device 1-tap mono stage recorder');
     assert.ok(js.includes('safeHexColor') && js.includes('data-setlist-id="${escapeHtml(setlistId)}"') && js.includes('confirmModalCloseIfDirty') && css.includes('.sheet-stanza'), 'Missing v1.24.0 XSS escaping, hex color sanitizer, dirty-modal guard, or 2-column stanza grouping');
@@ -1298,7 +1310,7 @@ async function run() {
 
       const backupPayload = {
         app: 'open-songbook',
-        version: '1.24.5',
+        version: '1.25.0',
         duplicate_mode: 'create',
         members: [{ id: testUserA.id, username: testUserA.username, name: testUserA.name }],
         songs: [{
@@ -1363,10 +1375,41 @@ async function run() {
         assert.equal(rPref.capo_override, 4);
         assert.equal(rPref.two_columns, true);
         assert.equal(rPref.personal_notes, 'Capo 4 fingerpick intro; harmony on verse 2');
+        assert.equal(rPref.scroll_speed, 1.75);
       } finally {
         if (restoredSetId) await api(`/api/setlists/${encodeURIComponent(restoredSetId)}`, { method: 'DELETE', token: ADMIN_TOKEN });
         if (restoredSongId) await api(`/api/songs/${encodeURIComponent(restoredSongId)}`, { method: 'DELETE', token: ADMIN_TOKEN });
       }
+    });
+
+    await test('Calibrated Auto-Scroll Speed defaults to 1.0x and supports fine 0.2x–5.0x per-song speed control', async () => {
+      assert.ok(createdSongId && testUserA, 'Expected createdSongId and testUserA for scroll_speed E2E check');
+      // Default memberSong created without explicit scroll_speed defaults to 1.0
+      const defRes = await api(`/api/member-songs/${encodeURIComponent(testUserA.id)}/${encodeURIComponent(createdSongId)}`, {
+        method: 'PUT',
+        token: userAToken,
+        body: JSON.stringify({ in_collection: true })
+      });
+      assert.equal(defRes.status, 200);
+      assert.equal(defRes.json.memberSong.scroll_speed, 1.0, 'Expected new member_song scroll_speed default to be 1.0');
+
+      // Supports slow 0.3x ballad speed (below legacy 0.5x floor)
+      const slowRes = await api(`/api/member-songs/${encodeURIComponent(testUserA.id)}/${encodeURIComponent(createdSongId)}`, {
+        method: 'PUT',
+        token: userAToken,
+        body: JSON.stringify({ scroll_speed: 0.3 })
+      });
+      assert.equal(slowRes.status, 200);
+      assert.equal(slowRes.json.memberSong.scroll_speed, 0.3, 'Expected 0.3x slow scroll_speed to save cleanly');
+
+      // Clamps below 0.2x floor to 0.2
+      const clampRes = await api(`/api/member-songs/${encodeURIComponent(testUserA.id)}/${encodeURIComponent(createdSongId)}`, {
+        method: 'PUT',
+        token: userAToken,
+        body: JSON.stringify({ scroll_speed: 0.05 })
+      });
+      assert.equal(clampRes.status, 200);
+      assert.equal(clampRes.json.memberSong.scroll_speed, 0.2, 'Expected scroll_speed floor clamp at 0.2x');
     });
 
     await test('Admin DELETE User CRUD + Cleanup of temporary E2E records', async () => {

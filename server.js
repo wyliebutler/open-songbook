@@ -24,7 +24,8 @@ const APP_BRAND = {
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
-const APP_VERSION = '1.24.5';
+const APP_VERSION = '1.25.0';
+const DEFAULT_SCROLL_SPEED = 1.0;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -101,7 +102,7 @@ db.exec(`
     transpose INTEGER NOT NULL DEFAULT 0,
     capo_override INTEGER,
     prefer_flats INTEGER NOT NULL DEFAULT 0,
-    scroll_speed REAL NOT NULL DEFAULT 2.5,
+    scroll_speed REAL NOT NULL DEFAULT 1.0,
     font_size INTEGER NOT NULL DEFAULT 17,
     two_columns INTEGER NOT NULL DEFAULT 0,
     personal_notes TEXT NOT NULL DEFAULT '',
@@ -258,7 +259,7 @@ function seedStarterSamples(ownerIds = [], primaryCreatorId = '') {
     INSERT OR IGNORE INTO member_songs (
       member_id, song_id, in_collection, transpose, capo_override,
       prefer_flats, scroll_speed, font_size, personal_notes, updated_at
-    ) VALUES (?, ?, 1, 0, NULL, 0, 2.5, 17, '', ?)
+    ) VALUES (?, ?, 1, 0, NULL, 0, 1.0, 17, '', ?)
   `);
 
   const knownMembers = new Set(db.prepare('SELECT id FROM members').all().map(r => r.id));
@@ -332,7 +333,24 @@ function seedIfNeeded() {
 }
 
 seedIfNeeded();
+function migrateScrollSpeedCalibration() {
+  // One-time calibration: normalize legacy untouched 2.5x (30 px/s) rows to 1.0x (16 px/s)
+  // while scaling custom speeds so they retain their physical px/s scroll rate, and bump updated_at for delta sync.
+  if (getAppMeta('scroll_speed_calibrated_v2', '')) return;
+  const now = Date.now();
+  db.prepare(`
+    UPDATE member_songs
+    SET scroll_speed = CASE
+          WHEN ABS(scroll_speed - 2.5) < 0.001 THEN 1.0
+          ELSE MAX(0.2, MIN(5.0, ROUND((scroll_speed * 12.0 / 16.0) * 10.0) / 10.0))
+        END,
+        updated_at = ?
+  `).run(now);
+  setAppMeta('scroll_speed_calibrated_v2', '1');
+}
+
 migrateSchema();
+migrateScrollSpeedCalibration();
 initEnvSettings();
 
 // Pre-compiled SQLite prepared statements for zero per-request SQL compilation overhead
@@ -637,7 +655,7 @@ function formatMemberSongRow(row) {
     transpose: Number(row.transpose || 0),
     capo_override: row.capo_override === null || row.capo_override === undefined ? null : Number(row.capo_override),
     prefer_flats: Boolean(row.prefer_flats),
-    scroll_speed: Number(row.scroll_speed || 2.5),
+    scroll_speed: Number(row.scroll_speed || DEFAULT_SCROLL_SPEED),
     font_size: Number(row.font_size || 17),
     two_columns: Boolean(row.two_columns)
   };
@@ -847,8 +865,8 @@ function upsertMemberSong(memberId, songId, patch = {}) {
     ? (patch.prefer_flats ? 1 : 0)
     : (existing ? existing.prefer_flats : 0);
   const scroll_speed = patch.scroll_speed !== undefined
-    ? Math.max(0.5, Math.min(12, Number(patch.scroll_speed) || 2.5))
-    : (existing ? existing.scroll_speed : 2.5);
+    ? Math.max(0.2, Math.min(5, Number(patch.scroll_speed) || DEFAULT_SCROLL_SPEED))
+    : (existing ? existing.scroll_speed : DEFAULT_SCROLL_SPEED);
   const font_size = patch.font_size !== undefined
     ? Math.max(11, Math.min(34, Number(patch.font_size) || 17))
     : (existing ? existing.font_size : 17);

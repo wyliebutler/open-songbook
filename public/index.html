@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-  <link rel="stylesheet" href="/css/styles.css?v=1.24.5" />
+  <link rel="stylesheet" href="/css/styles.css?v=1.25.0" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -29,7 +29,7 @@
           <div class="brand-text">
             <div class="brand-title-row">
               <span class="brand-title" id="brand-title-text">OPEN</span>
-              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.24.5</span>
+              <span id="app-version-badge" class="version-badge" title="Running App Version (tap Sync to check for updates)">v1.25.0</span>
             </div>
             <span class="brand-sub" id="brand-sub-text">SONGBOOK</span>
           </div>
@@ -205,11 +205,13 @@
                 <button id="btn-capo-up" class="cluster-btn" aria-label="Capo up">+</button>
               </div>
 
-              <div class="control-cluster scroll-cluster" title="Hands-free auto-scroll">
-                <button id="btn-autoscroll" class="cluster-btn scroll-play">▶ Scroll</button>
-                <button id="btn-speed-down" class="cluster-btn stage-secondary-ctrl stage-more-ctrl" aria-label="Slower scroll">−</button>
-                <span id="label-speed" class="cluster-val stage-secondary-ctrl stage-more-ctrl">2.5x</span>
-                <button id="btn-speed-up" class="cluster-btn stage-secondary-ctrl stage-more-ctrl" aria-label="Faster scroll">+</button>
+              <div class="control-cluster scroll-cluster" title="Hands-free auto-scroll &amp; speed">
+                <button type="button" id="btn-autoscroll" class="cluster-btn scroll-play">▶ Scroll</button>
+                <button type="button" id="btn-speed-down" class="cluster-btn scroll-spd-btn" aria-label="Slower scroll" title="Slower auto-scroll">−</button>
+                <button type="button" id="btn-speed-picker" class="cluster-btn cluster-val scroll-speed-trigger" aria-haspopup="dialog" aria-expanded="false" title="Open scroll speed slider &amp; presets">
+                  <span id="label-speed">1.0x</span>
+                </button>
+                <button type="button" id="btn-speed-up" class="cluster-btn scroll-spd-btn" aria-label="Faster scroll" title="Faster auto-scroll">+</button>
               </div>
 
               <div class="control-cluster stage-secondary-ctrl" title="Text size &amp; per-song 2-column stage fit">
@@ -233,7 +235,12 @@
             <button type="button" id="btn-gig-back-library" class="gig-float-btn back-songs" title="Back to song list">← Songs</button>
             <button type="button" id="btn-gig-font-down" class="gig-float-btn" title="Smaller Text">A−</button>
             <button type="button" id="btn-gig-font-up" class="gig-float-btn" title="Larger Text">A+</button>
-            <button id="btn-gig-scroll" class="gig-float-btn" title="Toggle Auto-Scroll">▶ Scroll</button>
+            <div class="gig-scroll-group">
+              <button type="button" id="btn-gig-scroll" class="gig-float-btn" title="Toggle Auto-Scroll">▶ Scroll</button>
+              <button type="button" id="btn-gig-speed-down" class="gig-float-btn gig-spd-step" aria-label="Slower scroll" title="Slower Auto-Scroll">−</button>
+              <button type="button" id="btn-gig-speed" class="gig-float-btn gig-speed-trigger" aria-haspopup="dialog" aria-expanded="false" title="Adjust Auto-Scroll Speed">1.0x</button>
+              <button type="button" id="btn-gig-speed-up" class="gig-float-btn gig-spd-step" aria-label="Faster scroll" title="Faster Auto-Scroll">+</button>
+            </div>
             <button type="button" id="btn-gig-rec" class="gig-float-btn stage-rec-btn hidden" title="Record mono review clip to Downloads">● Rec</button>
             <button id="btn-exit-gig" class="gig-float-btn exit" title="Exit Full Screen">✕ Exit</button>
           </div>
@@ -305,6 +312,34 @@
       <span id="popover-voicing-label" class="voicing-count">1 / 2</span>
       <button id="btn-next-voicing" class="cluster-btn" aria-label="Next chord voicing">▶</button>
     </div>
+  </div>
+
+  <!-- Tactile Auto-Scroll Speed Slider & Presets Popover -->
+  <div id="scroll-speed-popover" class="scroll-speed-popover hidden" role="dialog" aria-label="Auto-Scroll Speed">
+    <div class="speed-popover-header">
+      <div class="speed-popover-title-wrap">
+        <span class="speed-popover-title">Scroll Speed</span>
+        <strong id="popover-speed-value" class="speed-popover-badge">1.0x</strong>
+      </div>
+      <div class="speed-popover-header-actions">
+        <button type="button" id="btn-popover-scroll-toggle" class="pill-btn accent-outline speed-popover-play">▶ Scroll</button>
+        <button type="button" id="btn-close-speed-popover" class="icon-btn-sm" aria-label="Close speed control">×</button>
+      </div>
+    </div>
+    <div class="speed-slider-row">
+      <button type="button" id="btn-popover-speed-down" class="speed-step-lg" aria-label="Slower scroll">−</button>
+      <input type="range" id="scroll-speed-slider" class="scroll-speed-slider" min="0.2" max="4.0" step="0.1" value="1.0" aria-label="Auto-scroll speed multiplier" />
+      <button type="button" id="btn-popover-speed-up" class="speed-step-lg" aria-label="Faster scroll">+</button>
+    </div>
+    <div class="speed-presets-row" role="group" aria-label="Quick speed presets">
+      <button type="button" class="speed-preset-chip" data-speed-preset="0.5">0.5x</button>
+      <button type="button" class="speed-preset-chip" data-speed-preset="0.8">0.8x</button>
+      <button type="button" class="speed-preset-chip" data-speed-preset="1.0">1.0x</button>
+      <button type="button" class="speed-preset-chip" data-speed-preset="1.2">1.2x</button>
+      <button type="button" class="speed-preset-chip" data-speed-preset="1.5">1.5x</button>
+      <button type="button" class="speed-preset-chip" data-speed-preset="2.0">2.0x</button>
+    </div>
+    <div class="speed-popover-hint">Saved per song • Tap lyrics anytime to pause/resume</div>
   </div>
 
   <!-- MODAL 1: Add / Edit Song (Original Songwriter Studio + Raw UG Text Mode) -->
@@ -656,7 +691,7 @@ Rolling down the highway at the break of day..."></textarea>
             <h3>3. Your Key, Capo &amp; Stage Controls</h3>
             <ul>
               <li><strong>Your Personal Key &amp; Capo:</strong> Changing <strong>Key −/+</strong> or <strong>Capo −/+</strong> inside a song saves automatically for <em>you only</em> without changing anyone else's chart!</li>
-              <li><strong>Auto-Scroll Tap Brake:</strong> While <strong>▶ Scroll</strong> is running, tap anywhere on the lyrics once to pause immediately, and tap again to resume!</li>
+              <li><strong>Auto-Scroll &amp; Speed Control:</strong> Use <strong>− / 1.0x / +</strong> beside <strong>▶ Scroll</strong> (or tap <strong>1.0x</strong> for the smooth speed slider &amp; presets) to dial in each song's pace. While scrolling, tap anywhere on the lyrics once to pause immediately, and tap again to resume!</li>
               <li><strong>Full Screen View:</strong> Tap <strong>⛶ Full Screen</strong> inside any song to fill 95% of your screen with chords &amp; lyrics (tap blank space for controls).</li>
               <li><strong>Setlists &amp; Printing:</strong> Anyone can create or edit a <strong>Setlist</strong> in the left menu — tap <strong>🖨 Print Setlist</strong> for a big-font stage floor sheet!</li>
               <li><strong>Bluetooth Foot Pedals:</strong> Works in any pedal mode — Right pedal scrolls down a screen (and advances to the Next Song at the end of a chart); Left pedal scrolls up / Previous Song; Space toggles Auto-Scroll!</li>
@@ -976,11 +1011,11 @@ Rolling down the highway at the break of day..."></textarea>
   <!-- Toast Notification -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/js/brand-config.js?v=1.24.5"></script>
-  <script src="/js/chord-engine.js?v=1.24.5"></script>
-  <script src="/js/pdf-song-parser.js?v=1.24.5"></script>
-  <script src="/js/offline-db.js?v=1.24.5"></script>
-  <script src="/js/songwriter-editor.js?v=1.24.5"></script>
-  <script src="/js/app.js?v=1.24.5"></script>
+  <script src="/js/brand-config.js?v=1.25.0"></script>
+  <script src="/js/chord-engine.js?v=1.25.0"></script>
+  <script src="/js/pdf-song-parser.js?v=1.25.0"></script>
+  <script src="/js/offline-db.js?v=1.25.0"></script>
+  <script src="/js/songwriter-editor.js?v=1.25.0"></script>
+  <script src="/js/app.js?v=1.25.0"></script>
 </body>
 </html>

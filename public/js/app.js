@@ -2,8 +2,12 @@
 (function () {
   'use strict';
 
-  const CLIENT_APP_VERSION = '1.24.5';
+  const CLIENT_APP_VERSION = '1.25.0';
   const REHEARSAL_POLL_MS = 60000;
+  const DEFAULT_SCROLL_SPEED = 1.0;
+  const MIN_SCROLL_SPEED = 0.2;
+  const MAX_SCROLL_SPEED = 4.0;
+  const BASE_SCROLL_PX_PER_SEC = 16; // 1.0x = 16 px/s (relaxed stage pace, ~47% slower than legacy 30 px/s)
   const TITLE_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const compareText = (a, b) => TITLE_COLLATOR.compare(a || '', b || '');
   const BRAND = window.SONGBOOK_BRAND || {
@@ -149,6 +153,8 @@
     autoScrollRaf: null,
     autoScrollAccum: 0,
     autoScrollLastTs: 0,
+    speedPopoverOpen: false,
+    speedPopoverAnchorId: '',
     stageRecorder: null,
     stageRecStream: null,
     stageRecChunks: [],
@@ -463,7 +469,7 @@
       transpose: 0,
       capo_override: null,
       prefer_flats: false,
-      scroll_speed: 2.5,
+      scroll_speed: DEFAULT_SCROLL_SPEED,
       font_size: 17,
       two_columns: false,
       personal_notes: ''
@@ -1245,6 +1251,8 @@
     if (!song) return;
 
     flushPendingStageNotes();
+    flushPendingSpeedSave();
+    hideSpeedPopover();
     if (!state.currentSongId) {
       state.libraryScrollTop = $('view-library').scrollTop || 0;
       // Release cached detached card DOM nodes when entering stage view on large libraries
@@ -1280,6 +1288,8 @@
   function closeSongView(opts = null) {
     const skipLibraryRender = Boolean(opts && opts.skipLibraryRender);
     flushPendingStageNotes();
+    flushPendingSpeedSave();
+    hideSpeedPopover();
     state.notesPanelPinnedOpen = false;
     if (state.stageRecorder && state.stageRecorder.state !== 'inactive') {
       stopStageRecording(true);
@@ -1354,7 +1364,7 @@
       ? Number(ms.capo_override)
       : Number(song.capo || 0);
     const fontSize = Number(ms.font_size || 17);
-    const scrollSpeed = Number(ms.scroll_speed || 2.5);
+    const scrollSpeed = clampScrollSpeed(ms.scroll_speed);
     const twoCols = Boolean(ms.two_columns);
     $('song-scroll-container')?.classList.toggle('two-col-stage', twoCols);
 
@@ -1370,7 +1380,7 @@
 
     $('label-transpose').textContent = transpose > 0 ? `+${transpose}` : String(transpose);
     $('label-capo').textContent = String(effectiveCapo);
-    $('label-speed').textContent = `${Number(scrollSpeed.toFixed(2))}x`;
+    syncScrollSpeedUi(scrollSpeed);
     $('btn-toggle-flats').classList.toggle('active', Boolean(ms.prefer_flats));
     $('btn-toggle-cols').classList.toggle('active', twoCols);
 
@@ -1654,6 +1664,155 @@
     $('btn-next-set-song').disabled = idx >= validIds.length - 1;
   }
 
+  let pendingSpeedFlushFn = null;
+  let speedSaveDebounce = null;
+
+  function clampScrollSpeed(raw) {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return DEFAULT_SCROLL_SPEED;
+    return Math.max(MIN_SCROLL_SPEED, Math.min(MAX_SCROLL_SPEED, Math.round(num * 100) / 100));
+  }
+
+  function formatScrollSpeed(raw) {
+    const spd = clampScrollSpeed(raw);
+    const text = Math.round(spd * 100) % 10 === 0 ? spd.toFixed(1) : spd.toFixed(2);
+    return `${text}x`;
+  }
+
+  function syncScrollSpeedUi(rawSpeed) {
+    const spd = clampScrollSpeed(rawSpeed);
+    const label = formatScrollSpeed(spd);
+    if ($('label-speed')) $('label-speed').textContent = label;
+    if ($('btn-gig-speed')) $('btn-gig-speed').textContent = label;
+    if ($('popover-speed-value')) $('popover-speed-value').textContent = label;
+    const slider = $('scroll-speed-slider');
+    if (slider && Number(slider.value) !== spd) {
+      slider.value = String(spd);
+    }
+    for (const chip of document.querySelectorAll('[data-speed-preset]')) {
+      const presetVal = Number(chip.getAttribute('data-speed-preset'));
+      chip.classList.toggle('active', Math.abs(presetVal - spd) < 0.03);
+    }
+    syncPopoverScrollToggleBtn();
+  }
+
+  function syncPopoverScrollToggleBtn() {
+    const popBtn = $('btn-popover-scroll-toggle');
+    if (!popBtn) return;
+    popBtn.classList.toggle('playing', state.autoScrollActive);
+    if (state.autoScrollActive) {
+      popBtn.textContent = '⏸ Pause';
+    } else if (state.autoScrollTapPaused) {
+      popBtn.textContent = '▶ Resume';
+    } else {
+      popBtn.textContent = '▶ Scroll';
+    }
+  }
+
+  function flushPendingSpeedSave() {
+    if (pendingSpeedFlushFn) {
+      const fn = pendingSpeedFlushFn;
+      pendingSpeedFlushFn = null;
+      fn();
+    }
+  }
+
+  function setSongScrollSpeed(nextRaw, { immediate = false } = {}) {
+    if (!state.currentSongId) return;
+    const sid = state.currentSongId;
+    const mid = state.activeMemberId;
+    const next = clampScrollSpeed(nextRaw);
+
+    // Update in-memory map immediately so active 60fps requestAnimationFrame scroll responds on the very next frame
+    const cur = getMemberSong(mid, sid);
+    state.memberSongsMap.set(`${mid}::${sid}`, {
+      ...cur,
+      member_id: mid,
+      song_id: sid,
+      scroll_speed: next
+    });
+    syncScrollSpeedUi(next);
+    if (state.gigMode) scheduleGigBarDim();
+
+    clearTimeout(speedSaveDebounce);
+    if (immediate) {
+      pendingSpeedFlushFn = null;
+      saveMemberSongPatch(sid, { scroll_speed: next });
+      return;
+    }
+    pendingSpeedFlushFn = () => {
+      clearTimeout(speedSaveDebounce);
+      saveMemberSongPatch(sid, { scroll_speed: next });
+    };
+    speedSaveDebounce = setTimeout(() => {
+      pendingSpeedFlushFn = null;
+      saveMemberSongPatch(sid, { scroll_speed: next });
+    }, 160);
+  }
+
+  function stepSongScrollSpeed(deltaSteps) {
+    if (!state.currentSongId) return;
+    const cur = getMemberSong(state.activeMemberId, state.currentSongId);
+    const curSpd = clampScrollSpeed(cur.scroll_speed);
+    const next = clampScrollSpeed(Math.round((curSpd + deltaSteps * 0.1) * 10) / 10);
+    setSongScrollSpeed(next);
+  }
+
+  function positionSpeedPopover(anchorEl) {
+    const pop = $('scroll-speed-popover');
+    if (!pop || !anchorEl) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const popWidth = Math.min(312, window.innerWidth - 20);
+    let left = Math.round(rect.left + rect.width / 2 - popWidth / 2);
+    left = Math.max(10, Math.min(window.innerWidth - popWidth - 10, left));
+    const top = Math.max(10, Math.round(rect.bottom + 8));
+    pop.style.left = `${left}px`;
+    pop.style.right = 'auto';
+    pop.style.top = `${top}px`;
+  }
+
+  function toggleSpeedPopover(anchorEl) {
+    const pop = $('scroll-speed-popover');
+    if (!pop || !anchorEl) return;
+    if (state.speedPopoverOpen && state.speedPopoverAnchorId === anchorEl.id) {
+      hideSpeedPopover();
+      return;
+    }
+    hideChordPopover();
+    state.speedPopoverOpen = true;
+    state.speedPopoverAnchorId = anchorEl.id;
+    if (state.currentSongId) {
+      const ms = getMemberSong(state.activeMemberId, state.currentSongId);
+      syncScrollSpeedUi(ms.scroll_speed);
+    }
+    pop.classList.remove('hidden');
+    positionSpeedPopover(anchorEl);
+    for (const id of ['btn-speed-picker', 'btn-gig-speed']) {
+      const el = $(id);
+      if (el) {
+        const isTrigger = id === anchorEl.id;
+        el.classList.toggle('active', isTrigger);
+        el.setAttribute('aria-expanded', String(isTrigger));
+      }
+    }
+    if (state.gigMode) scheduleGigBarDim();
+  }
+
+  function hideSpeedPopover() {
+    if (!state.speedPopoverOpen && $('scroll-speed-popover')?.classList.contains('hidden')) return;
+    state.speedPopoverOpen = false;
+    state.speedPopoverAnchorId = '';
+    $('scroll-speed-popover')?.classList.add('hidden');
+    for (const id of ['btn-speed-picker', 'btn-gig-speed']) {
+      const el = $(id);
+      if (el) {
+        el.classList.remove('active');
+        el.setAttribute('aria-expanded', 'false');
+      }
+    }
+    if (state.gigMode) scheduleGigBarDim();
+  }
+
   // Smooth 60fps Sub-Pixel Auto-Scroll (with stage Tap-to-Pause / Tap-to-Resume brake)
   function startAutoScroll(viaSheetTap = false) {
     if (state.autoScrollActive) return;
@@ -1681,6 +1840,7 @@
       gigScrollBtn.classList.remove('tap-paused');
       gigScrollBtn.textContent = '⏸ Pause';
     }
+    syncPopoverScrollToggleBtn();
     if (viaSheetTap) {
       if (state.gigMode) scheduleGigBarDim();
       showToast('▶ Auto-scroll resumed');
@@ -1693,9 +1853,9 @@
       state.autoScrollLastTs = ts;
 
       const ms = getMemberSong(state.activeMemberId, state.currentSongId);
-      const speed = Number(ms.scroll_speed || 2.5);
-      // 1.0x = 12 px/sec, 2.5x = 30 px/sec, 10x = 120 px/sec
-      state.autoScrollAccum += speed * 12 * dt;
+      const speed = clampScrollSpeed(ms.scroll_speed);
+      // 1.0x = 16 px/sec (default), 0.5x = 8 px/sec, 2.0x = 32 px/sec
+      state.autoScrollAccum += speed * BASE_SCROLL_PX_PER_SEC * dt;
       if (state.autoScrollAccum >= 1) {
         const px = Math.floor(state.autoScrollAccum);
         state.autoScrollAccum -= px;
@@ -1730,6 +1890,7 @@
       gigScrollBtn.classList.toggle('tap-paused', state.autoScrollTapPaused);
       gigScrollBtn.textContent = label;
     }
+    syncPopoverScrollToggleBtn();
   }
 
   function pauseAutoScrollByTap() {
@@ -1976,14 +2137,15 @@
     const bar = $('gig-floating-bar');
     if (!bar) return;
     bar.classList.remove('dimmed');
-    if (state.gigMode) {
+    if (state.gigMode && !state.speedPopoverOpen) {
       state.gigDimTimer = setTimeout(() => {
-        if (state.gigMode) bar.classList.add('dimmed');
+        if (state.gigMode && !state.speedPopoverOpen) bar.classList.add('dimmed');
       }, 3500);
     }
   }
 
   async function enterGigMode() {
+    hideSpeedPopover();
     state.gigMode = true;
     document.body.classList.add('gig-mode');
     $('gig-floating-bar').classList.remove('hidden');
@@ -2000,6 +2162,7 @@
   }
 
   async function exitGigMode() {
+    hideSpeedPopover();
     if (!state.gigMode && !document.body.classList.contains('gig-mode')) return;
     state.gigMode = false;
     clearTimeout(state.gigDimTimer);
@@ -2078,7 +2241,7 @@
           $('song-sheet').classList.toggle('two-columns', tc);
         }
         if ('scroll_speed' in patch) {
-          $('label-speed').textContent = `${Number(Number(updated.scroll_speed || 2.5).toFixed(2))}x`;
+          syncScrollSpeedUi(updated.scroll_speed);
         }
         if ('personal_notes' in patch) {
           const hasNotes = Boolean(updated.personal_notes && updated.personal_notes.trim());
@@ -4071,21 +4234,58 @@
       });
     }
 
-    $('btn-speed-down').addEventListener('click', () => {
-      if (!state.currentSongId) return;
-      const cur = getMemberSong(state.activeMemberId, state.currentSongId);
-      const curSpd = Number(cur.scroll_speed || 2.5);
-      const step = curSpd <= 3.0 ? 0.25 : 0.5;
-      const next = Math.max(0.5, Math.round((curSpd - step) * 100) / 100);
-      saveMemberSongPatch(state.currentSongId, { scroll_speed: next });
+    $('btn-speed-down').addEventListener('click', () => stepSongScrollSpeed(-1));
+    $('btn-speed-up').addEventListener('click', () => stepSongScrollSpeed(1));
+    $('btn-speed-picker')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleSpeedPopover(e.currentTarget);
     });
-    $('btn-speed-up').addEventListener('click', () => {
-      if (!state.currentSongId) return;
-      const cur = getMemberSong(state.activeMemberId, state.currentSongId);
-      const curSpd = Number(cur.scroll_speed || 2.5);
-      const step = curSpd < 3.0 ? 0.25 : 0.5;
-      const next = Math.min(10, Math.round((curSpd + step) * 100) / 100);
-      saveMemberSongPatch(state.currentSongId, { scroll_speed: next });
+    $('btn-gig-speed-down')?.addEventListener('click', () => stepSongScrollSpeed(-1));
+    $('btn-gig-speed-up')?.addEventListener('click', () => stepSongScrollSpeed(1));
+    $('btn-gig-speed')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleSpeedPopover(e.currentTarget);
+    });
+    $('btn-popover-speed-down')?.addEventListener('click', () => stepSongScrollSpeed(-1));
+    $('btn-popover-speed-up')?.addEventListener('click', () => stepSongScrollSpeed(1));
+    $('btn-close-speed-popover')?.addEventListener('click', () => hideSpeedPopover());
+    $('btn-popover-scroll-toggle')?.addEventListener('click', (e) => {
+      if (state.autoScrollActive) stopAutoScroll(false);
+      else startAutoScroll(false);
+      if (e.detail > 0) {
+        try { e.currentTarget.blur(); } catch {}
+      }
+    });
+    const speedSlider = $('scroll-speed-slider');
+    if (speedSlider) {
+      speedSlider.addEventListener('input', (e) => {
+        setSongScrollSpeed(Number(e.target.value), { immediate: false });
+      });
+      speedSlider.addEventListener('change', (e) => {
+        setSongScrollSpeed(Number(e.target.value), { immediate: true });
+        try { e.target.blur(); } catch {}
+      });
+    }
+    $('scroll-speed-popover')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-speed-preset]');
+      if (!chip) return;
+      setSongScrollSpeed(Number(chip.getAttribute('data-speed-preset')), { immediate: true });
+      if (e.detail > 0) {
+        try { chip.blur(); } catch {}
+      }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!state.speedPopoverOpen) return;
+      if (e.target.closest('#scroll-speed-popover, #btn-speed-picker, #btn-gig-speed, #btn-speed-down, #btn-speed-up, #btn-gig-speed-down, #btn-gig-speed-up')) {
+        return;
+      }
+      hideSpeedPopover();
+    });
+    window.addEventListener('resize', () => {
+      if (state.speedPopoverOpen && state.speedPopoverAnchorId) {
+        const anchor = $(state.speedPopoverAnchorId);
+        if (anchor) positionSpeedPopover(anchor);
+      }
     });
 
     $('btn-font-down').addEventListener('click', () => {
@@ -4172,7 +4372,10 @@
       }, 450);
     });
     $('personal-notes-input').addEventListener('blur', () => flushPendingStageNotes());
-    window.addEventListener('pagehide', () => flushPendingStageNotes());
+    window.addEventListener('pagehide', () => {
+      flushPendingStageNotes();
+      flushPendingSpeedSave();
+    });
 
     // Cycle chord diagram voicing in strip
     $('chord-diagrams-strip').addEventListener('click', (e) => {
@@ -4192,7 +4395,8 @@
         y: e.clientY,
         ts: Date.now(),
         scrollTop: $('song-scroll-container').scrollTop,
-        wasScrolling: state.autoScrollActive
+        wasScrolling: state.autoScrollActive,
+        wasSpeedPopoverOpen: state.speedPopoverOpen
       };
     }, { passive: true });
 
@@ -4205,6 +4409,10 @@
       }
 
       const ptr = sheetPointerStart;
+      if (ptr && ptr.wasSpeedPopoverOpen) {
+        hideSpeedPopover();
+        return;
+      }
       const dist = ptr ? Math.hypot(e.clientX - ptr.x, e.clientY - ptr.y) : 0;
       const elapsed = ptr ? (Date.now() - ptr.ts) : 0;
 
@@ -5596,6 +5804,10 @@
         if (state.ugPeekOpen && !$('modal-ug-import')?.classList.contains('hidden')) {
           renderUgSearchResults();
           closeCatalogPeek();
+          return;
+        }
+        if (state.speedPopoverOpen) {
+          hideSpeedPopover();
           return;
         }
         const openModals = Array.from(document.querySelectorAll('.modal-overlay:not(.hidden)'))

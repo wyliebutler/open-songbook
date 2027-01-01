@@ -1,6 +1,6 @@
 // Songbook — Cache-First Versioned Assets + Network-First HTML/API Service Worker
-const APP_VER = '1.24.5';
-const CACHE_NAME = 'songbook-shell-v45';
+const APP_VER = '1.25.0';
+const CACHE_NAME = 'songbook-shell-v46';
 const APP_SHELL = [
   '/',
   '/guide.html',
